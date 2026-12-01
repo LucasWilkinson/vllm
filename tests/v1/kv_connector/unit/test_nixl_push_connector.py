@@ -69,6 +69,13 @@ from .utils import (
     remote_stage,
 )
 
+
+def _recv_engine_id(worker, request_id: str) -> str:
+    meta = worker._recving_metadata[request_id]
+    assert meta is not None and meta.remote is not None
+    return meta.remote.engine_id
+
+
 # ----------------------------------------------------------------- #
 #  Helpers / fakes                                                   #
 # ----------------------------------------------------------------- #
@@ -389,6 +396,7 @@ class _StubWriterWorker(NixlPushConnectorWorker):
         w._remote_physical_blocks_per_group = {}
         w._remote_block_splits = {}
         w._push_senders = defaultdict(dict)
+        w._expired_send_reqs = set()
         w.consumer_notification_counts_by_req = defaultdict(int)
         w.tp_rank = 0
         w.pcp_rank = 0
@@ -959,6 +967,12 @@ def test_start_load_kv_skips_liveness_for_unconnected_engine(
 
 
 class TestPushWriterNotifs:
+    @staticmethod
+    def _step(w):
+        # Leases are reaped in start_load_kv(), before this step's results.
+        w._step_housekeeping()
+        return w.get_transfer_results()
+
     def test_get_new_notifs_processes_forwarded_completion_notif(self):
         """Non-PUSH_REG notifs forwarded by the writer thread are drained
         on the engine main thread inside `_get_new_notifs`."""
@@ -967,7 +981,7 @@ class TestPushWriterNotifs:
         # for a request whose KV is being received.
         request_id = "req-recv-1"
         w._recving_metadata[request_id] = MagicMock()
-        w._push_senders[w._recving_metadata[request_id].remote.engine_id] = {0: 1}
+        w._push_senders[_recv_engine_id(w, request_id)] = {0: 1}
         # Compose the standard completion notif: req_id:tp_size.
         notif_msg = f"{request_id}:1".encode()
         w._pending_completion_notifs.put(notif_msg)
@@ -1011,6 +1025,7 @@ class TestPushWriterNotifs:
         w._invalid_block_ids = queue.Queue()
         w._pending_recv_notifs = {}
         w._replicated_pcp_done_sending = set()
+        w._expired_send_reqs = set()
         w.use_host_buffer = False
         return w
 
@@ -1078,16 +1093,16 @@ class TestPushWriterNotifs:
         request_id = self._make_sending_req(w)
         w.nixl_wrapper.check_xfer_state.side_effect = ["ERR", "PROC", sibling_state]
 
-        assert w.get_transfer_results().finished_sending == set()
+        assert self._step(w).finished_sending == set()
         assert w._sending_transfers[request_id] == [102]
-        assert w.get_transfer_results().finished_sending == set()
+        assert self._step(w).finished_sending == set()
         assert request_id not in w._sending_transfers
         assert request_id in w._reqs_to_send
         assert w._evict_finished_inbox.empty()
 
         w.expected_consumer_notifications_by_req = {}
         w._reqs_to_send[request_id] = time.perf_counter() - 1
-        assert w.get_transfer_results().finished_sending == {request_id}
+        assert self._step(w).finished_sending == {request_id}
         assert request_id not in w._send_failures
         assert w._evict_finished_inbox.get_nowait() == request_id
 
@@ -1098,9 +1113,12 @@ class TestPushWriterNotifs:
         """A submission error remains a failure even if later polls succeed."""
         w = self._pollable_worker()
         request_id = self._make_sending_req(w)
+        assert isinstance(w.transfer_topo, MagicMock)
         w.transfer_topo.block_size_ratio.return_value = 1
-        w._apply_prefix_caching = MagicMock(return_value=([[1]], [[1]]))
-        w._compute_desc_ids = MagicMock(return_value=([0], [0]))
+        w._apply_prefix_caching = MagicMock(  # type: ignore[method-assign]
+            return_value=([[1]], [[1]])
+        )
+        w._compute_desc_ids = MagicMock(return_value=([0], [0]))  # type: ignore[method-assign]
         stage = remote_stage(w, w.engine_id)
         stage.local_descs = MagicMock(handle=1)
         stage.xfer_side_handles = {0: 2}
@@ -1148,24 +1166,24 @@ class TestPushWriterNotifs:
             "PROC",
             "DONE",
         ]
-        assert w.get_transfer_results().finished_sending == set()
+        assert self._step(w).finished_sending == set()
 
         w.expected_consumer_notifications_by_req = {}
         w._reqs_to_send[request_id] = time.perf_counter() - 1
         # The second WRITE is still in flight: the lease does not expire yet.
-        assert w.get_transfer_results().finished_sending == set()
+        assert self._step(w).finished_sending == set()
         assert request_id in w._reqs_to_send
         assert w._evict_finished_inbox.empty()
 
-        reported = w.get_transfer_results().finished_sending
+        reported = self._step(w).finished_sending
         if first_state == "ERR":
             # A failed WRITE is not success; the expired lease reclaims it.
             assert reported == set()
-            reported = w.get_transfer_results().finished_sending
+            reported = self._step(w).finished_sending
         assert reported == {request_id}
         assert w._evict_finished_inbox.get_nowait() == request_id
 
-        assert w.get_transfer_results().finished_sending == set()
+        assert self._step(w).finished_sending == set()
         assert request_id not in w._reqs_to_send
         assert request_id not in w._sending_transfers
         assert request_id not in w._send_failures
@@ -1182,7 +1200,7 @@ class TestPushWriterNotifs:
         during: list[set[str]] = []
 
         def submit(*args):
-            during.append(w.get_transfer_results().finished_sending)
+            during.append(self._step(w).finished_sending)
 
         monkeypatch.setattr(w, "_start_push_kv", submit)
         NixlPushConnectorWorker._do_start_push_kv(
@@ -1190,7 +1208,7 @@ class TestPushWriterNotifs:
         )
 
         assert during == [set()]
-        assert w.get_transfer_results().finished_sending == {request_id}
+        assert self._step(w).finished_sending == {request_id}
 
     def test_released_request_is_not_pushed(self, monkeypatch: pytest.MonkeyPatch):
         """A registration arriving after the request's blocks were released
@@ -1537,7 +1555,7 @@ class TestPushPipelineParallel:
         w = _StubWriterWorker.fresh()
         request_id = "req-pp-2"
         w._recving_metadata[request_id] = MagicMock()
-        w._push_senders[w._recving_metadata[request_id].remote.engine_id] = {
+        w._push_senders[_recv_engine_id(w, request_id)] = {
             0: 1,
             1: 1,
         }
@@ -1738,6 +1756,7 @@ class TestPushPrefixCaching:
             remote_tp_size=1,
         )
         w.transfer_topo.tp_ratio.return_value = 1
+        assert isinstance(w.transfer_topo, MagicMock)
         w.transfer_topo.block_size_ratio.return_value = 1
         w.source_ranks = {engine_id: [(0,)]}
         w._remote_physical_blocks_per_group = {engine_id: [1]}

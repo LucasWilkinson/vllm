@@ -253,7 +253,9 @@ def _make_packed_mla_view_worker(
 def _stage_descs(worker, engine_id="remote", rank=0):
     """The local desc list of a remote engine's stage and remote `rank`'s."""
     stage, dlists = remote_stage(worker, engine_id), worker.nixl_wrapper.dlists
-    return dlists[stage.local_descs.handle], dlists[stage.xfer_side_handles[rank]]
+    local_descs = stage.local_descs
+    assert local_descs is not None
+    return dlists[local_descs.handle], dlists[stage.xfer_side_handles[rank]]
 
 
 @pytest.mark.cpu_test
@@ -811,8 +813,8 @@ def _make_mla_hybrid_worker(
         )
     # `_make_remote_meta` derives an identical peer's page geometry from the
     # tensors this fixture allocated. They are test-only data, not worker state.
-    worker._test_unified_page = unified_page
-    worker._test_tensors = tensors
+    worker._test_unified_page = unified_page  # type: ignore[union-attr]
+    worker._test_tensors = tensors  # type: ignore[union-attr]
     # Keep tensors alive alongside the worker; flat views for byte checks.
     return _MlaHybridWorkerFixture(
         worker, [t.view(-1) for t in tensors], tensors, unified_page
@@ -1311,13 +1313,14 @@ def _make_remote_meta(
     remote_ppl = remote_block_size // remote_kernel_block_size
     local_kernel = worker.block_size
     remote_page = (
-        worker._test_unified_page
+        worker._test_unified_page  # type: ignore[union-attr]
         * remote_block_size
         // (local_kernel * worker._physical_blocks_per_logical_kv_block)
     )
     group_by_layer = worker.kv_cache_config.transfer_group_index_by_layer
     tensor_ranges = [
-        (t.data_ptr(), t.data_ptr() + t.numel()) for t in worker._test_tensors
+        (t.data_ptr(), t.data_ptr() + t.numel())
+        for t in worker._test_tensors  # type: ignore[union-attr]
     ]
     base_addrs, block_lens, num_blocks = [], [], []
     for region, names in enumerate(worker.region_members):
@@ -1725,7 +1728,7 @@ def _run_hetero_case(
     n_excluded = -(-matched // local_block)
     stale = []
     for b in local_attn[:n_excluded]:
-        for region, t in enumerate(worker._test_tensors):
+        for region, t in enumerate(worker._test_tensors):  # type: ignore[attr-defined]
             page = t[b * local_unified : (b + 1) * local_unified]
             n_stale = int((page == 0xAA).sum())
             if n_stale:
@@ -3010,6 +3013,7 @@ def _add_prefill_stages(decode, stages):
         )
         for pp_rank, stage in enumerate(stages)
     }
+    decode._engine_by_address["prefill-host", 1234] = "prefill"
 
 
 def _pull_page_pairs(
@@ -3392,6 +3396,8 @@ def test_pull_from_hma_pp_stages_only_notifies_a_stage_without_blocks_to_read(
     results = decode.get_transfer_results()
     assert results.finished_recving == results.failed_recving == {"req"}
     now = 131.0
+    for stage in stages:
+        stage.start_load_kv(NixlConnectorMetadata())
     output = aggregator.aggregate(
         [
             create_model_runner_output(

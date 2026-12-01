@@ -635,8 +635,10 @@ class FakeNixlConnectorWorker(NixlConnectorWorker):
         # every TP size the tests use.
         slot_size_bytes = 3072
         local_heads = self.transfer_topo.local_physical_heads
+        layer0 = self._layer_specs["layer0"]
+        assert isinstance(layer0, AttentionSpec)
         self._layer_specs["layer0"] = dataclasses.replace(
-            self._layer_specs["layer0"],
+            layer0,
             num_kv_heads=local_heads,
             state_content_bytes=slot_size_bytes // local_heads,
         )
@@ -1103,7 +1105,9 @@ class TestNixlHandshake:
             assert remote_info.remote_tp_size == remote_tp_size
             assert -tp_ratio == worker.transfer_topo.tp_ratio(remote_tp_size)
             # One local desc list holds a head slice of the block per source.
-            local = remote_stage(worker, remote_engine_id).local_descs.handle
+            local_descs = remote_stage(worker, remote_engine_id).local_descs
+            assert local_descs is not None
+            local = local_descs.handle
             assert len(worker.nixl_wrapper.dlists[local]) == tp_ratio
             assert remote_engine_id in worker._remote_stages
             assert set(
@@ -1726,9 +1730,9 @@ class TestNixlHandshake:
             assert worker is not None
 
             # 8 KV heads over 16 ranks: one replicated head per rank.
-            worker._layer_specs["layer0"] = dataclasses.replace(
-                worker._layer_specs["layer0"], num_kv_heads=1
-            )
+            layer0 = worker._layer_specs["layer0"]
+            assert isinstance(layer0, AttentionSpec)
+            worker._layer_specs["layer0"] = dataclasses.replace(layer0, num_kv_heads=1)
             worker.kv_cache_layout = "LBHNC"
 
             worker.slot_size_per_layer = [4096]
@@ -1785,8 +1789,10 @@ class TestNixlHandshake:
             worker = connector.connector_worker
             assert worker is not None
 
+            layer0 = worker._layer_specs["layer0"]
+            assert isinstance(layer0, AttentionSpec)
             worker._layer_specs["layer0"] = dataclasses.replace(
-                worker._layer_specs["layer0"],
+                layer0,
                 num_kv_heads=8,  # 32 // 4
             )
             worker.kv_cache_layout = "LBHNC"
@@ -1817,9 +1823,9 @@ class TestNixlHandshake:
             # it twice the heads in the same bytes, as a P_TP=2 peer holding 16
             # heads would: its per-rank shard (8 heads) is not ours (2 heads).
             worker._physical_blocks_per_group = [1]
-            remote_spec = dataclasses.replace(
-                worker._layer_specs["layer0"], num_kv_heads=16
-            )
+            layer0 = worker._layer_specs["layer0"]
+            assert isinstance(layer0, AttentionSpec)
+            remote_spec = dataclasses.replace(layer0, num_kv_heads=16)
             layout = KVCacheLayout[bad_meta.kv_cache_layout].layer_view_order
             remote_block = worker._transfer_block(
                 remote_spec, 0, worker.block_len_per_layer[0], layout
@@ -2546,10 +2552,13 @@ def test_mixed_memory_local_descriptors_split_by_memory_type():
     worker._prep_descs(remote, 0, "P-agent", 1, stage)
 
     descs = stage.local_descs
+    assert descs is not None
     assert (descs.handle, descs.dram_handle) == (22, 11)
     # DRAM runs are re-homed to device 0; the per-descriptor maps consumed by
     # the mixed READ path still cover every block.
+    assert descs.desc_is_dram is not None
     assert descs.desc_is_dram.tolist() == [True, True, False, False]
+    assert descs.desc_pos is not None
     assert descs.desc_pos.tolist() == [0, 1, 0, 1]
     dlist_calls = worker.nixl_wrapper.prep_xfer_dlist.call_args_list[:2]
     assert [call.kwargs["mem_type"] for call in dlist_calls] == ["DRAM", "VRAM"]
@@ -2585,6 +2594,7 @@ def recv_worker():
     worker._invalid_remote_engines = set()
     worker._remote_registration_generations = {}
     worker._replicated_pcp_done_sending = set()
+    worker._expired_send_reqs = set()
     worker._invalid_block_ids = queue.Queue()
     worker._pending_recv_notifs = {}
     worker._reqs_to_send = {}
@@ -3510,20 +3520,36 @@ class TestPeerReplacement:
         )
         return metadata
 
+    def _results(self):
+        # Peers are released by the next step's start_load_kv().
+        result = self.worker.get_transfer_results()
+        self.worker._step_housekeeping()
+        return result
+
     def _fail_old_peer(self):
         self.worker.start_load_kv(self._request("old"))
         self.nixl.invalid_remote_agents.add("old")
         self.transport.check_xfer_state.return_value = "ERR"
 
+    def test_expired_send_lease_reaped_per_step(self):
+        """Leases are reaped in start_load_kv(), not by (possibly polled)
+        get_transfer_results(), which reports them next."""
+        self.worker._reqs_to_process.add("sent")
+        self.worker._reqs_to_send["sent"] = time.perf_counter() - 1
+        assert not self.worker.get_transfer_results().finished_sending
+        self.worker.start_load_kv(NixlConnectorMetadata())
+        assert self.worker.get_transfer_results().finished_sending == {"sent"}
+        assert not self.worker.get_transfer_results().finished_sending
+
     def test_cleans_old_peer_after_confirmed_handshake(self):
         self._connect("healthy", host="other-host")
         old_handle = remote_stage(self.worker, "old").xfer_side_handles[0]
         self.worker.start_load_kv(self._request())
-        self.worker.get_transfer_results()
+        self._results()
         self.transport.remove_remote_agent.assert_not_called()
 
         self._connect()
-        self.worker.get_transfer_results()
+        self._results()
         self.transport.release_dlist_handle.assert_called_once_with(old_handle)
         self.transport.remove_remote_agent.assert_called_once_with("old")
         assert set(self.worker._remote_agents) == {"new", "healthy"}
@@ -3535,13 +3561,13 @@ class TestPeerReplacement:
             self.worker.transfer_topo.get_engine_info("old")
 
         self.worker.start_load_kv(NixlConnectorMetadata())
-        assert self.worker.get_transfer_results().finished_recving == {"new-req"}
+        assert self._results().finished_recving == {"new-req"}
         self.transport.remove_remote_agent.assert_called_once_with("old")
 
     @pytest.mark.parametrize("host,port", [("other-host", 1234), ("localhost", 5678)])
     def test_preserves_other_addresses(self, host, port):
         self._connect(host=host, port=port)
-        self.worker.get_transfer_results()
+        self._results()
         assert "old" in self.worker._remote_agents
         self.transport.remove_remote_agent.assert_not_called()
 
@@ -3550,7 +3576,7 @@ class TestPeerReplacement:
         self.worker._handshake_futures["new"].set_exception(
             RuntimeError("handshake failed")
         )
-        assert self.worker.get_transfer_results().failed_recving == {"new-req"}
+        assert self._results().failed_recving == {"new-req"}
         assert "old" in self.worker._remote_agents
         assert self.worker._engine_by_address == {("localhost", 1234): "old"}
         self.transport.remove_remote_agent.assert_not_called()
@@ -3575,12 +3601,12 @@ class TestPeerReplacement:
         self.transport.check_xfer_state.side_effect = states
         self._connect()
 
-        result = self.worker.get_transfer_results()
+        result = self._results()
         assert result.finished_recving == result.failed_recving == set()
         assert self.worker.get_block_ids_with_load_errors() == set()
         self.transport.remove_remote_agent.assert_not_called()
 
-        result = self.worker.get_transfer_results()
+        result = self._results()
         assert result.finished_recving == {"old-req"}
         assert result.failed_recving == ({"old-req"} if failed else set())
         assert self.worker.get_block_ids_with_load_errors() == (
@@ -3597,14 +3623,14 @@ class TestPeerReplacement:
             "old-req", "old", metadata.reqs_to_recv["old-req"]
         )
         self._connect()
-        self.worker.get_transfer_results()
+        self._results()
         self.transport.remove_remote_agent.assert_not_called()
 
         self.worker.start_load_kv(NixlConnectorMetadata())
         self.transport.send_notif.assert_called_once_with(
             "old", notif_msg=b"old-prefill:1"
         )
-        result = self.worker.get_transfer_results()
+        result = self._results()
         assert result.finished_recving == {"old-req"}
         assert result.failed_recving == set()
         self.transport.remove_remote_agent.assert_called_once_with("old")
@@ -3616,12 +3642,12 @@ class TestPeerReplacement:
         else:
             self._connect()
         self.worker._ensure_handshake("other", "other-host", 1234, 1)
-        self.worker.get_transfer_results()
+        self._results()
         self.transport.remove_remote_agent.assert_not_called()
         self.transport.check_remote_metadata.assert_not_called()
 
         self._connect("other", host="other-host")
-        self.worker.get_transfer_results()
+        self._results()
         self.transport.remove_remote_agent.assert_called_once_with("old")
 
     @pytest.mark.parametrize("invalidated", [False, True])
@@ -3634,7 +3660,7 @@ class TestPeerReplacement:
         self.worker._ready_requests.put(("old-req", metadata.reqs_to_recv["old-req"]))
         if not invalidated:
             self._connect()
-        self.worker.get_transfer_results()
+        self._results()
         self.transport.remove_remote_agent.assert_called_once_with("old")
 
         self.worker.start_load_kv(NixlConnectorMetadata())
@@ -3652,7 +3678,7 @@ class TestPeerReplacement:
         elif isinstance(missing, Exception):
             self.transport.check_remote_metadata.side_effect = missing
 
-        result = self.worker.get_transfer_results()
+        result = self._results()
         assert result.finished_recving == result.failed_recving == {"old-req"}
         assert self.worker.get_block_ids_with_load_errors() == {1}
         assert ("old" not in self.worker._remote_agents) is (missing is True)
@@ -3680,7 +3706,7 @@ class TestPeerReplacement:
         self.worker.start_load_kv(self._request("old"))
         self.transport.check_xfer_state.side_effect = error
 
-        result = self.worker.get_transfer_results()
+        result = self._results()
         assert result.finished_recving == result.failed_recving == {"old-req"}
         assert ("old" not in self.worker._remote_agents) is disconnected
         assert self.transport.release_dlist_handle.call_count == disconnected
@@ -3693,7 +3719,7 @@ class TestPeerReplacement:
     ):
         old_handle = remote_stage(self.worker, "old").xfer_side_handles[0]
         self._fail_old_peer()
-        self.worker.get_transfer_results()
+        self._results()
         self.transport.release_dlist_handle.assert_called_once_with(old_handle)
         assert not self.worker._engine_by_address
         with pytest.raises(KeyError):
@@ -3706,7 +3732,7 @@ class TestPeerReplacement:
             self.worker._handshake_futures["old"].set_exception(
                 RuntimeError("handshake failed")
             )
-            result = self.worker.get_transfer_results()
+            result = self._results()
             assert result.failed_recving == result.finished_recving == {"next"}
             assert "old" not in self.worker._remote_agents
             assert self.worker._ready_requests.empty()
@@ -3719,7 +3745,7 @@ class TestPeerReplacement:
         self.transport.check_xfer_state.return_value = "DONE"
         self.worker.start_load_kv(NixlConnectorMetadata())
         assert self.transport.make_prepped_xfer.call_args.args[3] == fresh_handle
-        result = self.worker.get_transfer_results()
+        result = self._results()
         assert result.finished_recving == {"next"} and not result.failed_recving
         self.transport.release_dlist_handle.assert_called_once_with(old_handle)
 
@@ -3738,7 +3764,7 @@ class TestPeerReplacement:
         )
         old_handle = remote_stage(self.worker, "old").xfer_side_handles[0]
 
-        result = self.worker.get_transfer_results()
+        result = self._results()
         assert not result.finished_recving and not result.failed_recving
         self.transport.release_dlist_handle.assert_not_called()
         self.worker.start_load_kv(self._request("old", req_id="blocked"))
@@ -3747,7 +3773,7 @@ class TestPeerReplacement:
         self.transport.check_xfer_state.side_effect = lambda h: (
             "DONE" if h == 11 else "PROC"
         )
-        result = self.worker.get_transfer_results()
+        result = self._results()
         assert (
             result.finished_recving == result.failed_recving == {"old-req", "blocked"}
         )
@@ -3763,17 +3789,17 @@ class TestPeerReplacement:
         # A peer that is invalidated again soon after recovery (eg a persistent
         # RDMA fault) must not re-handshake on every request.
         self._fail_old_peer()
-        self.worker.get_transfer_results()
+        self._results()
         self.transport.remove_remote_agent.assert_called_once_with("old")
 
         self._connect("old")
         self._fail_old_peer()
-        assert self.worker.get_transfer_results().failed_recving == {"old-req"}
+        assert self._results().failed_recving == {"old-req"}
         assert "old" in self.worker._remote_agents
 
         self.transport.make_prepped_xfer.reset_mock()
         self.worker.start_load_kv(self._request("old", req_id="next"))
-        assert self.worker.get_transfer_results().failed_recving == {"next"}
+        assert self._results().failed_recving == {"next"}
         self.transport.make_prepped_xfer.assert_not_called()
         assert "old" not in self.worker._handshake_futures
         self.transport.remove_remote_agent.assert_called_once()
@@ -3781,7 +3807,7 @@ class TestPeerReplacement:
         backoff, release_at = self.worker._invalid_engine_backoff["old"]
         assert backoff == 1.0
         self.worker._invalid_engine_backoff["old"] = (backoff, release_at - backoff)
-        self.worker.get_transfer_results()
+        self._results()
         assert self.transport.remove_remote_agent.call_count == 2
         assert "old" not in self.worker._remote_agents
 
@@ -3790,12 +3816,12 @@ class TestPeerReplacement:
         with patch.object(
             self.transport, "release_xfer_handle", side_effect=RuntimeError("in use")
         ):
-            result = self.worker.get_transfer_results()
+            result = self._results()
             assert not result.finished_recving and not result.failed_recving
             assert self.worker._recving_transfers["old-req"]
             self.transport.release_dlist_handle.assert_not_called()
 
-        result = self.worker.get_transfer_results()
+        result = self._results()
         assert result.finished_recving == result.failed_recving == {"old-req"}
         self.transport.remove_remote_agent.assert_called_once_with("old")
 
@@ -3811,7 +3837,7 @@ class TestPeerReplacement:
             ) as expiry,
         ):
             self.worker.start_load_kv(metadata)
-            result = self.worker.get_transfer_results()
+            result = self._results()
             assert result.finished_recving == {"old-req"}
             assert result.failed_recving == ({"old-req"} if expired else set())
             assert expiry.call_count == int(expired)
@@ -3841,7 +3867,7 @@ class TestPeerReplacement:
         ) as declined:
             self.worker.start_load_kv(metadata)
             now["t"] = completed_at
-            result = self.worker.get_transfer_results()
+            result = self._results()
         assert result.finished_recving == {"old-req"}
         assert result.failed_recving == ({"old-req"} if lapsed else set())
         assert declined.call_count == int(lapsed)
@@ -3853,13 +3879,13 @@ class TestPeerReplacement:
         self.transport.check_xfer_state.side_effect = lambda h: (
             "PROC" if h == 11 else "ERR"
         )
-        self.worker.get_transfer_results()
+        self._results()
         self.transport.make_prepped_xfer.reset_mock()
 
         self.worker.start_load_kv(
             self._request("old", blocks=(), awaiting_kvs=awaiting_kvs, req_id="empty")
         )
-        result = self.worker.get_transfer_results()
+        result = self._results()
         expected = {"empty"} if awaiting_kvs else set()
         assert result.finished_recving == result.failed_recving == expected
         self.transport.make_prepped_xfer.assert_not_called()
@@ -3872,7 +3898,7 @@ class TestPeerReplacement:
         self.worker._engine_ttl = 1
         self.worker._engine_last_active["old"] = time.perf_counter() - 10
         self.worker._evict_stale_engines()
-        self.worker.get_transfer_results()
+        self._results()
         self.transport.remove_remote_agent.assert_called_once_with("old")
         assert not self.worker._failed_remote_engines
         assert not self.worker._invalid_remote_engines
@@ -5280,10 +5306,9 @@ def test_mla_broadcast_notif_uses_remote_request_id(
         read_call = make_prepped_xfer.call_args
         assert read_call.args[0] == "READ"
         # The local side's block desc list is the stage's, not a per-block-size map.
-        assert (
-            read_call.args[1]
-            == worker._remote_stages[remote_engine_id][0].local_descs.handle
-        )
+        remote_descs = worker._remote_stages[remote_engine_id][0].local_descs
+        assert remote_descs is not None
+        assert read_call.args[1] == remote_descs.handle
         np.testing.assert_array_equal(read_call.args[2], [0, 1, 2])
         assert (
             read_call.args[3]
