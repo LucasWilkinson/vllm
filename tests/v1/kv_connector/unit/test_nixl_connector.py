@@ -67,6 +67,7 @@ from vllm.distributed.kv_transfer.kv_connector.v1.nixl import (
 )
 from vllm.distributed.kv_transfer.kv_connector.v1.nixl.base_worker import (
     _LocalDescs,
+    serialize_layer_meta_tensors,
 )
 from vllm.distributed.kv_transfer.kv_connector.v1.nixl.metadata import (
     HeartbeatInfo,
@@ -743,6 +744,36 @@ def _use_mla_spec(worker, layer_name: str, block_len: int) -> None:
         dtype=torch.int8,
         max_tp_shards=1,
     )
+
+
+def _block_run_descs(worker) -> tuple[np.ndarray, int]:
+    """Strided descs of every contiguous byte run a block of each region holds.
+    A block is several runs when its heads are apart in memory (BHLNC/LHBNC)."""
+    bases = worker.kv_caches_base_addr[worker.engine_id][worker.tp_rank]
+    regions = list(
+        zip(
+            bases,
+            worker.block_len_per_layer,
+            worker.block_stride_per_layer,
+            worker.region_num_blocks,
+        )
+    )
+    ranges = []
+    for region, names in enumerate(worker.region_members):
+        base = regions[region][0]
+        cache = worker.device_kv_caches[names[0]]
+        if cache.ndim == 1:
+            # A flat shared byte view: blocks of this layer abut.
+            ranges.append((region, 0, worker.block_len_per_layer[region], 1))
+            continue
+        addrs = sorted(element_byte_addrs(cache[0]))
+        start = addrs[0]
+        for prev, cur in zip(addrs, addrs[1:] + [None]):
+            if cur is None or cur != prev + 1:
+                ranges.append((region, start - base, prev + 1 - start, 1))
+                start = cur
+    descs, _, _ = worker._byte_range_descs(ranges, regions, worker.device_id)
+    return descs, len(ranges)
 
 
 def _advertise_one_layer_per_region(worker, *metas: NixlAgentMetadata) -> None:
@@ -1782,6 +1813,22 @@ class TestNixlHandshake:
                 attn_backend_name=worker.backend_name,
                 physical_blocks_per_group=[1],
             )
+            # A peer advertises its block geometry through its layer views. Give
+            # it twice the heads in the same bytes, as a P_TP=2 peer holding 16
+            # heads would: its per-rank shard (8 heads) is not ours (2 heads).
+            worker._physical_blocks_per_group = [1]
+            remote_spec = dataclasses.replace(
+                worker._layer_specs["layer0"], num_kv_heads=16
+            )
+            layout = KVCacheLayout[bad_meta.kv_cache_layout].layer_view_order
+            remote_block = worker._transfer_block(
+                remote_spec, 0, worker.block_len_per_layer[0], layout
+            )
+            bad_meta.layer_meta_tensors = {
+                "layer0": serialize_layer_meta_tensors(
+                    remote_spec.slice_for_tp_transfer(remote_block)
+                )
+            }
             _advertise_one_layer_per_region(worker, bad_meta)
 
             with pytest.raises(NotImplementedError, match="do not shard this layer"):
@@ -2853,9 +2900,9 @@ def test_register_kv_caches(
             assert size == raw.nbytes
             assert base_addr == raw.data_ptr()
 
-        # The regions' whole blocks as one strided range each, expanded to
+        # Every contiguous byte run a block of each region holds, expanded to
         # per-block windows for the layout-blind checks below.
-        block_runs = _whole_block_descs(connector.connector_worker)
+        block_runs, num_runs = _block_run_descs(connector.connector_worker)
         blocks_data = expand_strided_descs(block_runs)
 
         # Layout-blind contract: whatever regions the worker carves out,
@@ -2880,17 +2927,17 @@ def test_register_kv_caches(
             covered[owners.pop()].update(window)
         assert covered == block_bytes
 
-        # Region bases are exactly the block-0 window starts, one per region.
+        # A region's base is the first byte of its block 0, so one of the
+        # block-0 run starts.
         base_addrs = connector.connector_worker.kv_caches_base_addr[
             connector.connector_worker.engine_id
         ][0]
         if layout == "BLHNC":
             assert len(base_addrs) == 3
-        assert set(base_addrs) == {
+        assert set(base_addrs) <= {
             start for start, _len, _tp in blocks_data if owner[start] == 0
         }
-        assert len(blocks_data) == num_blocks * len(base_addrs)
-        assert len(block_runs) == len(base_addrs)
+        assert len(blocks_data) == num_blocks * num_runs
 
         assert connector.connector_worker.block_size == block_size
 
@@ -5228,13 +5275,15 @@ def test_mla_broadcast_notif_uses_remote_request_id(
             [nixl.base_worker.GET_META_MSG, 0, rank] for rank in range(prefill_tp_size)
         ]
         assert worker.transfer_topo.tp_ratio(prefill_tp_size) == -prefill_tp_size
-        assert worker.tp_mappings[remote_engine_id].all_source_ranks == (0,)
-        assert worker.tp_mappings[remote_engine_id].local_consumers == decode_tp_size
 
         make_prepped_xfer.assert_called_once()
         read_call = make_prepped_xfer.call_args
         assert read_call.args[0] == "READ"
-        assert read_call.args[1] == worker.src_xfer_handles_by_block_size[block_size]
+        # The local side's block desc list is the stage's, not a per-block-size map.
+        assert (
+            read_call.args[1]
+            == worker._remote_stages[remote_engine_id][0].local_descs.handle
+        )
         np.testing.assert_array_equal(read_call.args[2], [0, 1, 2])
         assert (
             read_call.args[3]

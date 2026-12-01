@@ -83,6 +83,9 @@ from .utils import (
     expand_strided_descs,
     gdn_spec,
     make_kv_cache_group,
+    pair_groups,
+    pair_locals,
+    pair_remotes,
 )
 
 
@@ -411,7 +414,7 @@ def test_packed_mla_pp_pairs_asymmetric_strides_and_overlapping_layers(
         producer.add_remote_agent(metadata, remote_tp_rank=rank, remote_tp_size=2)
         stage = remote_stage(producer, consumer.engine_id)
         # L0 is another stage's.
-        assert stage.pairs.remote == [1, 2, 3]
+        assert pair_remotes(stage.pairs) == [1, 2, 3]
         local_ids, remote_ids = producer._compute_desc_ids(
             stage, rank, [[1], [2], [3]], [[3], [1], [2]]
         )
@@ -806,24 +809,29 @@ def _make_mla_hybrid_worker(
                 for name in names
             }
         )
+    # `_make_remote_meta` derives an identical peer's page geometry from the
+    # tensors this fixture allocated. They are test-only data, not worker state.
+    worker._test_unified_page = unified_page
+    worker._test_tensors = tensors
     # Keep tensors alive alongside the worker; flat views for byte checks.
     return _MlaHybridWorkerFixture(
         worker, [t.view(-1) for t in tensors], tensors, unified_page
     )
 
 
-def _own_region_pairs(worker) -> bw._RegionPairs:
+def _own_region_pairs(worker) -> list[bw.RegionPair]:
     """How a worker pairs its regions with an identical peer's."""
     metadata = msgspec.msgpack.decode(
         worker.xfer_handshake_metadata.agent_metadata_bytes, type=NixlAgentMetadata
     )
-    return worker._pair_regions(metadata)
+    pairs, _ = worker._pair_regions(metadata)
+    return pairs
 
 
 def _own_pairs(worker) -> tuple[list[int], list[int]]:
     """The (regions, groups) a worker reads when paired with an identical peer."""
     pairs = _own_region_pairs(worker)
-    return pairs.local, pairs.group
+    return pair_locals(pairs), pair_groups(pairs)
 
 
 @pytest.mark.cpu_test
@@ -845,14 +853,16 @@ def test_mla_hybrid_groups_read_only_their_own_regions(kda_only_tensor):
     # Each group's pairs read only the regions holding its layers.
     group_by_layer = worker.kv_cache_config.transfer_group_index_by_layer
     pairs = _own_region_pairs(worker)
-    assert sorted(zip(pairs.group, pairs.local)) == sorted(
+    assert sorted(zip(pair_groups(pairs), pair_locals(pairs))) == sorted(
         {
             (group_by_layer[name], region)
             for region, names in enumerate(worker.region_members)
             for name in names
         }
     )
-    regions_of_mla = {r for g, r in zip(pairs.group, pairs.local) if g == 0}
+    regions_of_mla = {
+        r for g, r in zip(pair_groups(pairs), pair_locals(pairs)) if g == 0
+    }
     assert len(regions_of_mla) == 2
 
 
@@ -951,8 +961,9 @@ _PADDED_ROW_PAGE_FACTOR = 1152
 
 
 def _register_kernel_rows_worker(layer, layout, transfer_block_size):
-    """Register views whose kernel rows are the manager block, while NIXL picks
-    `transfer_block_size` (e.g. for a drafter in another group)."""
+    """Register HMA views whose kernel rows are `transfer_block_size` tokens,
+    the way the allocator builds them when a backend picks a smaller kernel
+    block than the manager's (e.g. for a drafter in another group)."""
     spec = layer.spec if isinstance(layer, KVCacheLayerConfig) else layer
     num_blocks, layer_names = 3, ["layer.0", "layer.1"]
     layer_stride = num_blocks * spec.page_size_bytes
@@ -963,7 +974,12 @@ def _register_kernel_rows_worker(layer, layout, transfer_block_size):
         block_stride=spec.page_size_bytes,
     )
     caches = create_kv_cache_views(
-        torch.zeros(tensor.size, dtype=torch.int8), spec, num_blocks, layout, tensor
+        torch.zeros(tensor.size, dtype=torch.int8),
+        spec,
+        num_blocks,
+        layout,
+        tensor,
+        kernel_block_size=transfer_block_size,
     )
     vllm_config = create_vllm_config(block_size=spec.block_size)
     vllm_config.cache_config.kv_cache_layout = layout.name
@@ -1042,28 +1058,24 @@ def test_token_major_kernel_rows_split_into_transfer_blocks(
     )
 
     split = kernel_block_size // transfer_block_size
-    page = caches[0].stride(0) * caches[0].element_size() // split
+    # Host staging keeps blocks compact: a page holds the KV, not the spec's
+    # padding, and every transfer block is one such page.
+    layer = make_layer(kernel_block_size)
+    spec = layer.spec if isinstance(layer, KVCacheLayerConfig) else layer
+    page = spec.real_page_size_bytes // split
     assert worker.block_size == transfer_block_size
-    assert worker.num_blocks == caches[0].shape[0] * split
-    assert worker._splits_padded_kernel_rows == (
-        getattr(make_layer(kernel_block_size), "page_size_padded", None) is not None
-    )
-    expected_descs = [
-        [cache.data_ptr() + block * page, page, 0]
-        for cache in caches
-        for block in range(worker.num_blocks)
-    ]
-    np.testing.assert_array_equal(
-        expand_strided_descs(worker.src_blocks_data),
-        np.asarray(expected_descs, dtype=np.uint64),
-    )
+    assert worker.num_blocks == caches[0].shape[0] == 3 * split
+    assert set(worker.block_len_per_layer) == {page}
+    assert set(worker.block_stride_per_layer) == {page}
 
 
 @pytest.mark.cpu_test
 @pytest.mark.parametrize("peer", [{"remote_tp_size": 2}, {"remote_dcp_size": 2}])
-def test_padded_kernel_rows_reject_a_peer_with_another_row_layout(peer):
-    """Pages of a padded row cut through tokens, so a peer whose row holds
-    other heads (TP) or tokens (DCP) would receive the wrong KV."""
+def test_padded_kernel_rows_transfer_only_their_kv(peer):
+    """A padded row's page is larger than the KV it holds. A peer holding other
+    heads (TP) or tokens (DCP) pairs only the KV byte ranges its views cover,
+    so the extra page bytes never leave the host block, and the peer is paired
+    instead of refusing the handshake."""
     spec = AttentionSpec(
         block_size=128,
         num_kv_heads=4,
@@ -1071,13 +1083,20 @@ def test_padded_kernel_rows_reject_a_peer_with_another_row_layout(peer):
         dtype=torch.bfloat16,
         page_size_padded=_PADDED_ROW_PAGE_FACTOR * 128,
     )
-    worker, _ = _register_kernel_rows_worker(spec, KVCacheLayout.LBNHC, 64)
+    worker, caches = _register_kernel_rows_worker(spec, KVCacheLayout.LBNHC, 64)
+    views, _ = worker._layer_views["layer.0"]
+    used = next(iter(views.values()))[0].numel()
+    # Host staging keeps blocks compact, so the block length is the KV extent.
+    assert used == worker.block_len_per_layer[0] == worker.block_stride_per_layer[0]
     meta = msgspec.msgpack.decode(
         worker.xfer_handshake_metadata.agent_metadata_bytes, type=NixlAgentMetadata
     )
     meta = dataclasses.replace(meta, engine_id="remote-engine")
-    with pytest.raises(NotImplementedError, match="ending in padding"):
-        worker.add_remote_agent(meta, remote_tp_rank=0, **peer)
+    worker.add_remote_agent(meta, remote_tp_rank=0, **peer)
+    stage = remote_stage(worker, "remote-engine")
+    for pair_ranges in stage.byte_ranges:
+        for ranges in pair_ranges.values():
+            assert all(offset + size <= used for offset, _, size in ranges)
 
 
 # Kimi K3 with a FLASH_ATTN DSpark draft, scaled down: the MLA target takes
@@ -1085,6 +1104,14 @@ def test_padded_kernel_rows_reject_a_peer_with_another_row_layout(peer):
 # 5 B, token-major), padded from 160 B to the shared 192 B page.
 _ROW_BLOCK, _ROW_KERNEL_BLOCK, _ROW_PAGE = 16, 4, 192
 _ROW_DRAFT_HEADS, _ROW_DRAFT_WIDTH = 2, 5
+# The draft keeps 2 heads x 16 tokens x 5 B = 160 B per row; the remaining
+# 32 B of its 192 B page is padding shared with the target's page size.
+_ROW_DRAFT_USED = _ROW_DRAFT_HEADS * _ROW_BLOCK * _ROW_DRAFT_WIDTH
+
+
+def _row_used(name):
+    """Bytes of a row that hold KV; the draft's page is padded to the target's."""
+    return _ROW_PAGE if name == "target" else _ROW_DRAFT_USED
 
 
 def _whole_row_draft_worker(
@@ -1176,8 +1203,8 @@ def _whole_row_draft_worker(
 
 @pytest.mark.cpu_test
 def test_whole_row_draft_next_to_split_target_pulls_every_row_byte():
-    """The draft's rows are registered as kernel-page-sized byte ranges, so
-    a pull must still land each row whole, pad included, in both groups."""
+    """The draft's rows are registered as byte ranges covering only their KV,
+    so a pull lands every KV byte of both groups and moves no padding."""
     p, p_raw = _whole_row_draft_worker("P")
     d, d_raw = _whole_row_draft_worker("D")
     names = ["target", "draft"]
@@ -1185,7 +1212,8 @@ def test_whole_row_draft_next_to_split_target_pulls_every_row_byte():
     for name, ids in zip(names, p_ids):
         for pos, block in enumerate(ids):
             row = p_raw[name][block * _ROW_PAGE : (block + 1) * _ROW_PAGE]
-            row.copy_(_tag(row, name, pos))
+            used = _row_used(name)
+            row[:used].copy_(_tag(row[:used], name, pos))
 
     meta = msgspec.msgpack.Decoder(NixlAgentMetadata).decode(
         p.xfer_handshake_metadata.agent_metadata_bytes
@@ -1206,7 +1234,7 @@ def test_whole_row_draft_next_to_split_target_pulls_every_row_byte():
     )
     req = metadata.reqs_to_recv["req"]
     req.local_physical_block_ids = d._logical_to_kernel_block_ids(
-        req.local_block_ids, d._physical_blocks_per_logical_kv_block
+        req.local_block_ids, d._physical_blocks_per_group
     )
     d._recving_metadata["req"] = req
     d._read_blocks_for_req("req", req)
@@ -1215,7 +1243,9 @@ def test_whole_row_draft_next_to_split_target_pulls_every_row_byte():
     for name, ids in zip(names, d_ids):
         for pos, block in enumerate(ids):
             row = d_raw[name][block * _ROW_PAGE : (block + 1) * _ROW_PAGE]
-            assert torch.equal(row, _tag(row, name, pos)), (name, pos)
+            used = _row_used(name)
+            assert torch.equal(row[:used], _tag(row[:used], name, pos)), (name, pos)
+            assert not row[used:].any(), f"{name} block {pos}: padding moved"
             row.zero_()
     assert not any(t.any() for t in d_raw.values()), "bytes outside the rows changed"
 
@@ -1223,8 +1253,8 @@ def test_whole_row_draft_next_to_split_target_pulls_every_row_byte():
 @pytest.mark.cpu_test
 def test_whole_row_draft_pulls_every_row_byte_from_prefill_pp_stages():
     """PP splits layers and leaves each row's layout alone, so a PP=1 decoder
-    reads the target from stage 0 and the whole draft row, pad included, from
-    stage 1, which is the only stage that tiles."""
+    reads the target from stage 0 and the draft's KV from stage 1, and no
+    stage moves the draft's padding."""
     d, d_raw = _whole_row_draft_worker("decode")
     stages, p_raw = zip(
         *(
@@ -1232,13 +1262,13 @@ def test_whole_row_draft_pulls_every_row_byte_from_prefill_pp_stages():
             for rank, name in enumerate(("target", "draft"))
         )
     )
-    assert [s._splits_padded_kernel_rows for s in stages] == [False, True]
     names = ["target", "draft"]
     p_ids, d_ids = [[1, 2], [3, 4]], [[5, 4], [1, 0]]
     for raw, name, ids in zip(p_raw, names, p_ids):
         for pos, block in enumerate(ids):
             row = raw[name][block * _ROW_PAGE : (block + 1) * _ROW_PAGE]
-            row.copy_(_tag(row, name, pos))
+            used = _row_used(name)
+            row[:used].copy_(_tag(row[:used], name, pos))
 
     _pull_page_pairs(d, stages, tuple(d_ids), p_ids)
     _run_recorded_copies(d.nixl_wrapper)
@@ -1246,19 +1276,26 @@ def test_whole_row_draft_pulls_every_row_byte_from_prefill_pp_stages():
     for name, ids in zip(names, d_ids):
         for pos, block in enumerate(ids):
             row = d_raw[name][block * _ROW_PAGE : (block + 1) * _ROW_PAGE]
-            assert torch.equal(row, _tag(row, name, pos)), (name, pos)
+            used = _row_used(name)
+            assert torch.equal(row[:used], _tag(row[:used], name, pos)), (name, pos)
+            assert not row[used:].any(), f"{name} block {pos}: padding moved"
             row.zero_()
     assert not any(t.any() for t in d_raw.values()), "bytes outside the rows changed"
 
 
 @pytest.mark.cpu_test
-def test_head_major_kernel_rows_larger_than_transfer_block_rejected():
-    """A head-major row cannot be split into NIXL's smaller blocks."""
+def test_head_major_kernel_rows_larger_than_transfer_block_tile_densely():
+    """A head-major row split into NIXL's smaller blocks is still one
+    contiguous page per transfer block: a page holds whole tokens of every
+    head, so no head is cut."""
     spec = AttentionSpec(
         block_size=128, num_kv_heads=4, head_size=64, dtype=torch.bfloat16
     )
-    with pytest.raises(NotImplementedError, match="cannot split"):
-        _register_kernel_rows_worker(spec, KVCacheLayout.LBHNC, 64)
+    worker, caches = _register_kernel_rows_worker(spec, KVCacheLayout.LBHNC, 64)
+    page = caches[0].stride(0) * caches[0].element_size()
+    assert set(worker.block_len_per_layer) == {page}
+    assert set(worker.block_stride_per_layer) == {page}
+    assert all(contiguous for _, contiguous in worker._layer_views.values())
 
 
 def _make_remote_meta(
@@ -2033,7 +2070,7 @@ def _regions_by_group(worker) -> dict[int, list[int]]:
     """The regions each cache group reads, paired with an identical remote."""
     pairs = _own_region_pairs(worker)
     regions: dict[int, list[int]] = defaultdict(list)
-    for group, local in zip(pairs.group, pairs.local):
+    for group, local in zip(pair_groups(pairs), pair_locals(pairs)):
         regions[group].append(local)
     return dict(regions)
 
@@ -2077,10 +2114,10 @@ def test_csa_linear_ple_moves_whole_from_one_rank(ple_page_size):
     # The worker's own metadata stands in for a TP 2 remote's, whose views
     # `fake_remote_layer_meta_tensors` supplies.
     metadata.layer_meta_tensors = {}
-    pairs = worker._pair_regions(metadata)
-    regions = list(zip(pairs.local, pairs.group))
+    pairs, _ = worker._pair_regions(metadata)
+    regions = list(zip(pair_locals(pairs), pair_groups(pairs)))
     ranges = dict(
-        zip(pairs.group, worker._tp_byte_ranges(metadata, regions, 2, 1, True))
+        zip(pair_groups(pairs), worker._tp_byte_ranges(metadata, regions, 2, 1, True))
     )
 
     assert worker.block_len_per_layer[_region_of(worker, "mamba.ple")] == (

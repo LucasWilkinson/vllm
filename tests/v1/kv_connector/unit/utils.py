@@ -10,7 +10,6 @@ from unittest.mock import MagicMock, Mock, patch
 
 import numpy as np
 import torch
-from vllm.model_executor.layers.mamba.mamba_mixer import MambaMixer
 
 from vllm import SamplingParams
 from vllm.config import (
@@ -73,7 +72,6 @@ from vllm.v1.structured_output import StructuredOutputManager
 
 if TYPE_CHECKING:
     from vllm.distributed.kv_transfer.kv_connector.v1.nixl.base_worker import (
-        _RegionPairs,
         _RemoteStage,
     )
     from vllm.forward_context import ForwardContext
@@ -826,23 +824,28 @@ def expand_strided_descs(strided_descs: np.ndarray) -> np.ndarray:
     return out
 
 
-def region_pairs_by_index(
-    num_regions: int,
-    groups: Sequence[int] | None = None,
-    groups_match: bool = True,
-) -> "_RegionPairs":
-    """NIXL region pairs where peer region `i` pairs with local region `i`."""
-    from vllm.distributed.kv_transfer.kv_connector.v1.nixl.base_worker import (
-        _RegionPairs,
-    )
+def pair_remotes(pairs: Sequence[tuple[int, int, int]]) -> list[int]:
+    """The remote region of each `(remote, local, group)` pair."""
+    return [remote for remote, _, _ in pairs]
 
-    regions = list(range(num_regions))
-    return _RegionPairs(
-        remote=regions,
-        local=regions,
-        group=list(groups) if groups is not None else [0] * num_regions,
-        groups_match=groups_match,
-    )
+
+def pair_locals(pairs: Sequence[tuple[int, int, int]]) -> list[int]:
+    """The local region of each `(remote, local, group)` pair."""
+    return [local for _, local, _ in pairs]
+
+
+def pair_groups(pairs: Sequence[tuple[int, int, int]]) -> list[int]:
+    """The cache group of each `(remote, local, group)` pair."""
+    return [group for _, _, group in pairs]
+
+
+def region_pairs_by_index(
+    num_regions: int, groups: Sequence[int] | None = None
+) -> list[tuple[int, int, int]]:
+    """NIXL region pairs `(remote, local, group)` where peer region `i` pairs
+    with local region `i`."""
+    groups = list(groups) if groups is not None else [0] * num_regions
+    return [(i, i, groups[i]) for i in range(num_regions)]
 
 
 def remote_stage(worker: Any, engine_id: str, pp_rank: int = 0) -> "_RemoteStage":
@@ -858,10 +861,9 @@ def remote_stage(worker: Any, engine_id: str, pp_rank: int = 0) -> "_RemoteStage
         pp_rank,
         _RemoteStage(
             pp_rank=pp_rank,
-            pairs=region_pairs_by_index(0),
+            pairs=[],
             layers=[],
             region_num_blocks=[],
-            region_group_ids=[],
         ),
     )
 
@@ -923,10 +925,9 @@ def _mamba_layer_spec(layer_cls: Any):
     return build
 
 
-# What a Mamba1, Mamba2 or GDN layer's `get_kv_cache_spec` makes of a
+# What a Mamba2 or GDN layer's `get_kv_cache_spec` makes of a
 # `MambaSpec(**kwargs)` page, with the conv state's `dim` at `conv_dim`: 0 for
 # (dim, state_len), 1 for (state_len, dim).
-mamba1_spec = _mamba_layer_spec(MambaMixer)
 mamba2_spec = _mamba_layer_spec(MambaMixer2)
 gdn_spec = _mamba_layer_spec(GatedDeltaNetAttention)
 

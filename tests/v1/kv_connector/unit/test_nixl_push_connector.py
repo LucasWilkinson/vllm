@@ -41,7 +41,6 @@ from vllm.distributed.kv_transfer.kv_connector.v1.nixl.metadata import (
     PUSH_REG_NOTIF_PREFIX,
     NixlAgentMetadata,
     NixlConnectorMetadata,
-    ReadSpec,
 )
 from vllm.distributed.kv_transfer.kv_connector.v1.nixl.push_worker import (
     NixlPushConnectorWorker,
@@ -52,6 +51,10 @@ from vllm.distributed.kv_transfer.kv_connector.v1.nixl.stats import (
 from vllm.distributed.kv_transfer.kv_connector.v1.nixl.utils import (
     get_base_request_id,
 )
+from vllm.distributed.kv_transfer.kv_connector.v1.nixl.validation import (
+    validate_push_block_sizes,
+    validate_remote_parallel_config,
+)
 from vllm.v1.kv_cache_interface import AttentionSpec
 from vllm.v1.outputs import KVConnectorOutput
 
@@ -59,6 +62,9 @@ from .utils import (
     create_request,
     expand_strided_descs,
     make_nixl_push_scheduler,
+    pair_groups,
+    pair_locals,
+    pair_remotes,
     region_pairs_by_index,
     remote_stage,
 )
@@ -372,6 +378,7 @@ class _StubWriterWorker(NixlPushConnectorWorker):
         w._recv_failures = set()
         w._recving_transfers = defaultdict(list)
         w._is_hma_required = False
+        w.remote_group_ids = {}
         w.xfer_stats = NixlKVConnectorStats()
         w._has_packed_cache = False
         w._reqs_to_process = set()
@@ -1107,7 +1114,9 @@ class TestPushWriterNotifs:
             ]
 
         handle = w._xfer_blocks(
-            read_spec=ReadSpec(0, [[1]], [[1]]),
+            remote_rank=0,
+            local_block_ids=[[1]],
+            remote_block_ids=[[1]],
             dst_engine_id=w.engine_id,
             request_id=request_id,
             remote_request_id="decode-request",
@@ -1608,7 +1617,7 @@ class TestPushPipelineParallel:
             w.add_remote_agent(meta, remote_tp_rank=0, remote_tp_size=1)
 
         pairs = remote_stage(w, "p-engine").pairs
-        assert (pairs.remote, pairs.local) == ([2, 3], [0, 1])
+        assert (pair_remotes(pairs), pair_locals(pairs)) == ([2, 3], [0, 1])
 
 
 class TestPushWriterMlaReplication:
@@ -1618,7 +1627,7 @@ class TestPushWriterMlaReplication:
     leave the un-written ranks decoding against stale KV."""
 
     @staticmethod
-    def _mla_worker_writing_to(d_ranks, monkeypatch: pytest.MonkeyPatch):
+    def _mla_worker_writing_to(d_ranks):
         from types import SimpleNamespace
 
         engine_id = "decode-engine"
@@ -1634,6 +1643,7 @@ class TestPushWriterMlaReplication:
         # The push direction's ranges write the replicated latent to every
         # D rank (see test_tp_mapping).
         w.source_ranks = {engine_id: [tuple(d_ranks)]}
+        w.remote_group_ids = {engine_id: [0]}
         w._remote_physical_blocks_per_group = {engine_id: [1]}
         stage = remote_stage(w, engine_id)
         stage.pairs = region_pairs_by_index(1)
@@ -1667,7 +1677,7 @@ class TestPushWriterMlaReplication:
         written: list[int] = []
 
         def _fake_xfer(**kw):
-            rank = kw["read_spec"].remote_rank
+            rank = kw["remote_rank"]
             written.append(rank)
             return 1000 + rank  # in-flight handle, as the real method returns
 
@@ -1732,12 +1742,19 @@ class TestPushPrefixCaching:
         w.source_ranks = {engine_id: [(0,)]}
         w._remote_physical_blocks_per_group = {engine_id: [1]}
         stage = remote_stage(w, engine_id)
-        stage.region_group_ids = [0]
+        w.remote_group_ids = {engine_id: [0]}
         stage.pairs = region_pairs_by_index(1)
         stage.xfer_side_handles = {0: 5000}
         # One whole-block desc per block on both sides, so desc ids are the
         # block ids.
-        stage.desc_starts = {0: np.array([[0, 0, 0, 0]])}
+        stage.desc_starts = {
+            0: {
+                0: (
+                    np.array([0], dtype=np.int32),
+                    np.array([0], dtype=np.int32),
+                )
+            }
+        }
         stage.local_descs = MagicMock(handle=2000)
 
         # Stub only the NIXL WRITE; kernel expansion, prefix-cache trim, desc
@@ -1786,10 +1803,13 @@ class TestPushPrefixCaching:
         assert remote == [500, 501, 502]
 
     @pytest.mark.parametrize("groups_match", [False, True])
-    def test_push_requires_each_layer_in_the_same_cache_group(self, groups_match):
+    def test_push_requires_each_layer_in_the_same_cache_group(
+        self, groups_match, monkeypatch
+    ):
         """A layer in another cache group on D is refused."""
-        w, engine_id = self._worker_driving_xfer()
-        remote_stage(w, engine_id).pairs.groups_match = groups_match
+        w, engine_id = self._worker_driving_xfer(monkeypatch=monkeypatch)
+        # Group 0 of the peer != our group 0 means the layouts differ.
+        w.remote_group_ids[engine_id] = [0] if groups_match else [1]
         reg = _registration_data("req-groups", local_block_ids=([500, 501],))
 
         if not groups_match:
@@ -1857,7 +1877,7 @@ def _prep_whole_blocks(worker, metadata, pairs, base_addresses) -> list[np.ndarr
     stage = remote_stage(worker, engine_id)
     stage.pairs = pairs
     stage.byte_ranges = [
-        {0: [(0, 0, worker.block_len_per_layer[local])]} for local in pairs.local
+        {0: [(0, 0, worker.block_len_per_layer[local])]} for local in pair_locals(pairs)
     ]
     stage.region_num_blocks = metadata.region_num_blocks or (
         [metadata.num_blocks] * num_remote
@@ -1898,10 +1918,11 @@ def test_push_requires_identical_block_sizes():
     worker.pcp_size = 1
     worker._physical_blocks_per_logical_kv_block = 1
     metadata = _agent_metadata([["L0"]], [0x10000], [128])
-    worker._validate_remote_parallel_config(metadata)
+    validate_remote_parallel_config(worker.pcp_size, worker.dcp_size, metadata)
+    validate_push_block_sizes(worker, metadata)
     metadata.block_size = 32
     with pytest.raises(NotImplementedError, match="identical P/D block sizes"):
-        worker._validate_remote_parallel_config(metadata)
+        validate_push_block_sizes(worker, metadata)
 
 
 def test_pairing_keeps_a_pp_stage_s_regions():
@@ -1918,8 +1939,12 @@ def test_pairing_keeps_a_pp_stage_s_regions():
     metadata.region_group_ids = [0, 0, 1, 1]
     metadata.region_mem_types = ["VRAM"] * 4
 
-    pairs = worker._pair_regions(metadata)
-    assert (pairs.remote, pairs.local, pairs.group) == ([0, 2], [0, 1], [0, 1])
+    pairs, _ = worker._pair_regions(metadata)
+    assert (pair_remotes(pairs), pair_locals(pairs), pair_groups(pairs)) == (
+        [0, 2],
+        [0, 1],
+        [0, 1],
+    )
 
     # Only the stage's layers are addressed on the peer.
     _, remote_descs = _prep_whole_blocks(worker, metadata, pairs, [0x1000, 0x80000])
@@ -1956,10 +1981,10 @@ def test_layer_descriptors_pair_layers_across_asymmetric_pp_split(
     )
     consumer.num_blocks = 4
     consumer.region_num_blocks = [*remote_num_blocks, remote_num_blocks[0]]
-    pairs = worker._pair_regions(consumer)
+    pairs, _ = worker._pair_regions(consumer)
 
     # L5 -> remote region 1, L4 -> 2, L3 -> 3; region 0 holds no local layer.
-    assert (pairs.remote, pairs.local) == ([1, 2, 3], [2, 1, 0])
+    assert (pair_remotes(pairs), pair_locals(pairs)) == ([1, 2, 3], [2, 1, 0])
 
     # Every region moves whole blocks from remote rank 0.
     local_descs, remote_descs = _prep_whole_blocks(

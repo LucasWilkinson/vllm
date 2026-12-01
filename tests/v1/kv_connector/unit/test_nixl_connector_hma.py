@@ -44,6 +44,8 @@ from .utils import (
     make_kv_cache_group,
     make_nixl_scheduler,
     maybe_update_block_size,
+    pair_groups,
+    pair_locals,
     region_pairs_by_index,
     remote_stage,
 )
@@ -55,19 +57,28 @@ def _whole_block_descs(worker, ranks=(0,)) -> None:
     stage = remote_stage(worker, "P")
     pairs = stage.pairs
     block_len = worker.block_len_per_layer[0]
-    stage.byte_ranges = [{r: [(0, 0, block_len)] for r in ranks}] * len(pairs.local)
+    stage.byte_ranges = [{r: [(0, 0, block_len)] for r in ranks}] * len(
+        pair_locals(pairs)
+    )
+    # Per cache group, this side's and the peer's starting desc id.
     stage.desc_starts = {
-        r: np.array(
-            [
-                (group, local, 100 * local, 100 * remote)
-                for remote, local, group in zip(pairs.remote, pairs.local, pairs.group)
-            ]
-        )
+        r: {
+            group: (
+                np.array(
+                    [100 * local for _, local, g in pairs if g == group],
+                    dtype=np.int32,
+                ),
+                np.array(
+                    [100 * remote for remote, _, g in pairs if g == group],
+                    dtype=np.int32,
+                ),
+            )
+            for group in dict.fromkeys(pair_groups(pairs))
+        }
         for r in ranks
     }
     stage.xfer_side_handles = stage.xfer_side_handles or {r: 1000 + r for r in ranks}
-    stage.region_num_blocks = stage.region_num_blocks or [100] * len(pairs.local)
-    stage.region_group_ids = stage.region_group_ids or list(pairs.group)
+    stage.region_num_blocks = stage.region_num_blocks or [100] * len(pair_locals(pairs))
 
 
 @pytest.fixture
@@ -111,8 +122,9 @@ def region_pull_worker():
     worker._dcp_replicated_groups = set()
     worker.region_group_ids = [0, 1]
     stage = remote_stage(worker, "P")
-    stage.region_group_ids = [0, 0]
-    stage.pairs = region_pairs_by_index(2, groups=[0, 1], groups_match=False)
+    # The peer puts both regions in cache group 0; local groups are [0, 1].
+    worker.remote_group_ids = {"P": [0, 0]}
+    stage.pairs = region_pairs_by_index(2, groups=[0, 1])
     worker.num_regions = 2
     worker.block_len_per_layer = [1024, 1024]
     worker.transfer_topo = MagicMock()
@@ -190,22 +202,38 @@ def test_region_pull_ignores_allocation_padding(
     )
     worker._read_blocks_for_req("request", meta)
     read = worker._read_blocks_mixed.call_args.kwargs
-    valid_pages = cdiv(num_tokens, 64)
     source_start = 10 * remote_ratio
+    # Equal layouts move whole allocated kernel blocks, padding included.
+    # Otherwise `_pair_blocks` clips the transferred range at the last token.
+    valid_pages = cdiv(num_tokens, 64)
+    local_group0_end = (
+        30 * local_ratio + valid_pages
+        if local_ratio != remote_ratio
+        else (30 + local_count) * local_ratio
+    )
+    local_group1_end = (
+        100 + 40 * local_ratio + valid_pages
+        if local_ratio != remote_ratio
+        else 100 + (40 + local_count) * local_ratio
+    )
+    remote_group0_end = (
+        source_start + valid_pages
+        if local_ratio != remote_ratio
+        else source_start + remote_count * remote_ratio
+    )
+    remote_group1_end = (
+        100 + source_start + valid_pages
+        if local_ratio != remote_ratio
+        else 100 + source_start + remote_count * remote_ratio
+    )
     assert read["remote_block_descs_ids"].tolist() == (
-        list(range(source_start + cached * local_ratio, source_start + valid_pages))
-        + list(range(100 + source_start, 100 + source_start + valid_pages))
+        list(range(source_start + cached * local_ratio, remote_group0_end))
+        + list(range(100 + source_start, remote_group1_end))
     )
     assert read["local_block_descs_ids"].tolist() == (
-        list(range((30 + cached) * local_ratio, 30 * local_ratio + valid_pages))
-        + list(range(100 + 40 * local_ratio, 100 + 40 * local_ratio + valid_pages))
+        list(range((30 + cached) * local_ratio, local_group0_end))
+        + list(range(100 + 40 * local_ratio, local_group1_end))
     )
-    assert meta.region_blocks_to_zero == [
-        list(
-            range(base * local_ratio + valid_pages, (base + local_count) * local_ratio)
-        )
-        for base in (30, 40)
-    ]
 
 
 @pytest.mark.cpu_test
@@ -222,10 +250,9 @@ def test_dcp_region_pull(region_pull_worker, num_pages, region_groups):
     worker.region_group_ids = list(region_groups)
     worker.num_regions = len(region_groups)
     stage = remote_stage(worker, "P")
-    stage.region_group_ids = [0] * worker.num_regions
-    stage.pairs = region_pairs_by_index(
-        worker.num_regions, groups=region_groups, groups_match=False
-    )
+    # Every peer region is in cache group 0, so local groups do not match.
+    worker.remote_group_ids["P"] = [0] * (max(region_groups) + 1)
+    stage.pairs = region_pairs_by_index(worker.num_regions, groups=region_groups)
     stage.region_num_blocks = [100] * worker.num_regions
     worker.block_len_per_layer = [1024] * worker.num_regions
     worker.dcp_rank = 0
@@ -267,8 +294,10 @@ def test_dcp_region_pull(region_pull_worker, num_pages, region_groups):
     for rank in ranks:
         expected = [
             (region * 100 + 30 + group * 10 + page, region * 100 + 10 + page // 8)
-            for region, group in enumerate(region_groups)
-            for page in range(group + 1, num_pages)
+            # Descriptors are emitted by local cache group, then by region.
+            for region, group in sorted(enumerate(region_groups), key=lambda x: x[1])
+            # DCP pairing has no token end, so the allocated padding page is read.
+            for page in range(group + 1, num_pages + 1)
             if page % 8 == rank
         ]
         if expected:
@@ -280,11 +309,6 @@ def test_dcp_region_pull(region_pull_worker, num_pages, region_groups):
             assert f"P-rank{rank}" not in notified
         else:
             assert rank not in reads and f"P-rank{rank}" in notified
-    assert meta.region_blocks_to_zero == (
-        [[30 + group * 10 + num_pages] for group in region_groups]
-        if num_pages
-        else None
-    )
 
 
 @pytest.mark.cpu_test
@@ -331,7 +355,7 @@ def test_dcp_pull_reads_replicated_draft_group_from_one_rank(
     worker._group_spec_types = (MLAAttentionSpec, MLAAttentionSpec)
     worker._dcp_replicated_groups = {1}
     stage = remote_stage(worker, "P")
-    stage.region_group_ids = [0, 1]
+    worker.remote_group_ids = {"P": [0, 1]}
     stage.pairs = region_pairs_by_index(2, groups=[0, 1])
     remote = worker.transfer_topo.get_engine_info.return_value
     remote.remote_tp_size = remote.remote_dcp_size = 4
@@ -400,7 +424,6 @@ def test_region_pull_completion_zeros_only_own_padding(region_pull_worker):
             local_physical_block_ids=[[1, 2], [0, 1]],
             tp_size=1,
             remote=RemoteMeta([[3]], "localhost", 1, "P", "request-P"),
-            region_blocks_to_zero=[[2], [1]],
         )
     }
     worker._get_new_notifs = MagicMock(return_value=set())
@@ -724,6 +747,7 @@ def test_read_blocks_for_req_expands_remote_ids(
     worker.dcp_rank = 0
     worker._group_spec_types = resolved_types
     worker._has_mamba = any(t is MambaSpec for t in resolved_types)
+    worker.block_size = 16
 
     has_mamba = any(t is MambaSpec for t in resolved_types)
     has_swa = any(t is AttentionSpec for t in resolved_types)
@@ -740,8 +764,8 @@ def test_read_blocks_for_req_expands_remote_ids(
         ]
     }
     worker.region_group_ids = list(range(len(resolved_types)))
+    worker.remote_group_ids = {remote_engine_id: list(worker.region_group_ids)}
     stage = remote_stage(worker, remote_engine_id)
-    stage.region_group_ids = list(worker.region_group_ids)
     stage.pairs = region_pairs_by_index(
         len(resolved_types), groups=worker.region_group_ids
     )
@@ -753,6 +777,7 @@ def test_read_blocks_for_req_expands_remote_ids(
     remote_info = MagicMock()
     remote_info.remote_physical_blocks_per_logical = remote_physical_per_logical
     remote_info.remote_dcp_size = 1
+    remote_info.remote_block_size = 16
     worker.transfer_topo.get_engine_info.return_value = remote_info
     worker.use_mla = False
 
@@ -768,6 +793,7 @@ def test_read_blocks_for_req_expands_remote_ids(
             "remote_request_id": "prefill-test-req",
             "remote_host": "localhost",
             "remote_port": 1234,
+            "remote_num_tokens": 32,
             "tp_size": 1,
         },
     )
