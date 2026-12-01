@@ -1601,6 +1601,10 @@ class NixlBaseConnectorWorker:
                 block_stride = block_len
             else:
                 block_stride = cache.stride(0) * cache.element_size()
+                if self.use_host_buffer:
+                    # Host staging allocates compact blocks, dropping page
+                    # padding, so a block holds its stride, not the padded page.
+                    block_len = block_stride
             if cache.ndim == 4 and layer_spec.has_layer_views:
                 block = byte_view(cache)
                 # A block is one run of bytes unless its heads are apart in
@@ -2086,9 +2090,23 @@ class NixlBaseConnectorWorker:
             ),
             remote_dcp_size=remote_dcp_size,
         )
-        self._remote_physical_blocks_per_group[engine_id] = (
-            nixl_agent_meta.physical_blocks_per_group
-        )
+        # This list is indexed by *remote* group: readers zip it positionally
+        # against the remote's block ids, so it must never be rewritten in
+        # local-group order. Every PP stage advertises the ratios of the groups
+        # it holds; a stage that holds none of a group advertises 1, so keep
+        # the largest ratio any stage reports.
+        advertised = nixl_agent_meta.physical_blocks_per_group
+        remote_physical = self._remote_physical_blocks_per_group.get(engine_id)
+        if remote_physical is None:
+            self._remote_physical_blocks_per_group[engine_id] = list(advertised)
+        else:
+            for remote_group, num in enumerate(advertised):
+                if remote_group < len(remote_physical):
+                    remote_physical[remote_group] = max(
+                        remote_physical[remote_group], num
+                    )
+                else:
+                    remote_physical.append(num)
         transfer_topo.register_remote_engine(engine_id, transfer_info)
         logger.info("Transfer plan: %s", transfer_topo.describe(engine_id))
 
@@ -2478,6 +2496,7 @@ class NixlBaseConnectorWorker:
                 != self._physical_blocks_per_logical_kv_block
             )
             if block_size_ratio > 1 or self.enable_permute_local_kv or hetero_ppl:
+                remote_group_ids = self.remote_group_ids[meta.remote.engine_id]
                 for g, local_group in enumerate(meta.local_physical_block_ids):
                     if not local_group or _is_ssm_spec(self._group_spec_types[g]):
                         continue
@@ -2489,7 +2508,7 @@ class NixlBaseConnectorWorker:
                         else range(
                             min(
                                 len(local_group) * block_size_ratio,
-                                len(meta.remote.block_ids[g]),
+                                len(meta.remote.block_ids[remote_group_ids[g]]),
                             )
                         )
                     )
