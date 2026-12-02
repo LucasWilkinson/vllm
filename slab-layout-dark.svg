@@ -1,0 +1,98 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 322" width="880" height="322" role="img" aria-label="Where a slab's blocks sit in each KV cache layout" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI','Noto Sans',Helvetica,Arial,sans-serif">
+<defs><pattern id="hatch" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><line x1="0" y1="0" x2="0" y2="6" stroke="#656c76" stroke-width="1.6"/></pattern></defs>
+<text x="324.33" y="22.00" font-size="12.5" text-anchor="middle" fill="#f0f6fc" font-weight="600">slab 0</text>
+<text x="541.00" y="22.00" font-size="12.5" text-anchor="middle" fill="#f0f6fc" font-weight="600">slab 1</text>
+<text x="757.67" y="22.00" font-size="12.5" text-anchor="middle" fill="#f0f6fc" font-weight="600">slab 2</text>
+<text x="20" y="56" font-size="11.5" font-weight="700" letter-spacing="0.07em" text-anchor="start" fill="#f0f6fc">BLOCK-OUTERMOST</text>
+<text x="20.00" y="74.00" font-size="12" text-anchor="start" fill="#9198a1" font-weight="400">blocks side by side</text>
+<rect x="227.00" y="41.00" width="46.42" height="36.00" rx="2" fill="#10243e" stroke="#4493f8" stroke-width="1.2"/>
+<text x="250.21" y="63.00" font-size="11.5" text-anchor="middle" fill="#f0f6fc" font-weight="400" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace">0</text>
+<rect x="276.42" y="41.00" width="46.42" height="36.00" rx="2" fill="#10243e" stroke="#4493f8" stroke-width="1.2"/>
+<text x="299.62" y="63.00" font-size="11.5" text-anchor="middle" fill="#f0f6fc" font-weight="400" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace">1</text>
+<rect x="325.83" y="41.00" width="46.42" height="36.00" rx="2" fill="#10243e" stroke="#4493f8" stroke-width="1.2"/>
+<text x="349.04" y="63.00" font-size="11.5" text-anchor="middle" fill="#f0f6fc" font-weight="400" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace">2</text>
+<rect x="375.25" y="41.00" width="46.42" height="36.00" rx="2" fill="#10243e" stroke="#4493f8" stroke-width="1.2"/>
+<text x="398.46" y="63.00" font-size="11.5" text-anchor="middle" fill="#f0f6fc" font-weight="400" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace">3</text>
+<rect x="222.00" y="36.00" width="204.67" height="46.00" rx="7" fill="none" stroke="#f0f6fc" stroke-width="1.7"/>
+<rect x="443.67" y="41.00" width="194.67" height="36.00" rx="2" fill="#2a1f47" stroke="#ab7df8" stroke-width="1.2"/>
+<text x="541.00" y="63.00" font-size="11.5" text-anchor="middle" fill="#f0f6fc" font-weight="400" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace">1</text>
+<rect x="438.67" y="36.00" width="204.67" height="46.00" rx="7" fill="none" stroke="#f0f6fc" stroke-width="1.7"/>
+<rect x="660.33" y="41.00" width="46.42" height="36.00" rx="2" fill="#10243e" stroke="#4493f8" stroke-width="1.2"/>
+<text x="683.54" y="63.00" font-size="11.5" text-anchor="middle" fill="#f0f6fc" font-weight="400" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace">8</text>
+<rect x="709.75" y="41.00" width="46.42" height="36.00" rx="2" fill="#10243e" stroke="#4493f8" stroke-width="1.2"/>
+<text x="732.96" y="63.00" font-size="11.5" text-anchor="middle" fill="#f0f6fc" font-weight="400" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace">9</text>
+<rect x="759.17" y="41.00" width="46.42" height="36.00" rx="2" fill="#10243e" stroke="#4493f8" stroke-width="1.2"/>
+<text x="782.38" y="63.00" font-size="11.5" text-anchor="middle" fill="#f0f6fc" font-weight="400" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace">10</text>
+<rect x="808.58" y="41.00" width="46.42" height="36.00" rx="2" fill="#10243e" stroke="#4493f8" stroke-width="1.2"/>
+<text x="831.79" y="63.00" font-size="11.5" text-anchor="middle" fill="#f0f6fc" font-weight="400" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace">11</text>
+<rect x="655.33" y="36.00" width="204.67" height="46.00" rx="7" fill="none" stroke="#f0f6fc" stroke-width="1.7"/>
+<line x1="20" y1="108" x2="860" y2="108" stroke="#3d444d" stroke-width="1"/>
+<text x="20" y="150" font-size="11.5" font-weight="700" letter-spacing="0.07em" text-anchor="start" fill="#f0f6fc">LAYER-OUTERMOST</text>
+<text x="20.00" y="168.00" font-size="12" text-anchor="start" fill="#9198a1" font-weight="400">one slice of every layer</text>
+<text x="210.00" y="156.00" font-size="12" text-anchor="end" fill="#9198a1" font-weight="400">layer 0</text>
+<rect x="227.00" y="135.00" width="46.42" height="34.00" rx="2" fill="#10243e" stroke="#4493f8" stroke-width="1.2"/>
+<text x="250.21" y="156.00" font-size="11.5" text-anchor="middle" fill="#f0f6fc" font-weight="400" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace">0</text>
+<rect x="276.42" y="135.00" width="46.42" height="34.00" rx="2" fill="#10243e" stroke="#4493f8" stroke-width="1.2"/>
+<text x="299.62" y="156.00" font-size="11.5" text-anchor="middle" fill="#f0f6fc" font-weight="400" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace">1</text>
+<rect x="325.83" y="135.00" width="46.42" height="34.00" rx="2" fill="#10243e" stroke="#4493f8" stroke-width="1.2"/>
+<text x="349.04" y="156.00" font-size="11.5" text-anchor="middle" fill="#f0f6fc" font-weight="400" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace">2</text>
+<rect x="375.25" y="135.00" width="46.42" height="34.00" rx="2" fill="#10243e" stroke="#4493f8" stroke-width="1.2"/>
+<text x="398.46" y="156.00" font-size="11.5" text-anchor="middle" fill="#f0f6fc" font-weight="400" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace">3</text>
+<rect x="443.67" y="135.00" width="194.67" height="34.00" rx="2" fill="#2a1f47" stroke="#ab7df8" stroke-width="1.2"/>
+<text x="541.00" y="156.00" font-size="11.5" text-anchor="middle" fill="#f0f6fc" font-weight="400" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace">1</text>
+<rect x="660.33" y="135.00" width="46.42" height="34.00" rx="2" fill="#10243e" stroke="#4493f8" stroke-width="1.2"/>
+<text x="683.54" y="156.00" font-size="11.5" text-anchor="middle" fill="#f0f6fc" font-weight="400" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace">8</text>
+<rect x="709.75" y="135.00" width="46.42" height="34.00" rx="2" fill="#10243e" stroke="#4493f8" stroke-width="1.2"/>
+<text x="732.96" y="156.00" font-size="11.5" text-anchor="middle" fill="#f0f6fc" font-weight="400" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace">9</text>
+<rect x="759.17" y="135.00" width="46.42" height="34.00" rx="2" fill="#10243e" stroke="#4493f8" stroke-width="1.2"/>
+<text x="782.38" y="156.00" font-size="11.5" text-anchor="middle" fill="#f0f6fc" font-weight="400" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace">10</text>
+<rect x="808.58" y="135.00" width="46.42" height="34.00" rx="2" fill="#10243e" stroke="#4493f8" stroke-width="1.2"/>
+<text x="831.79" y="156.00" font-size="11.5" text-anchor="middle" fill="#f0f6fc" font-weight="400" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace">11</text>
+<text x="210.00" y="197.00" font-size="12" text-anchor="end" fill="#9198a1" font-weight="400">layer 1</text>
+<rect x="227.00" y="176.00" width="46.42" height="34.00" rx="2" fill="#10243e" stroke="#4493f8" stroke-width="1.2"/>
+<text x="250.21" y="197.00" font-size="11.5" text-anchor="middle" fill="#f0f6fc" font-weight="400" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace">0</text>
+<rect x="276.42" y="176.00" width="46.42" height="34.00" rx="2" fill="#10243e" stroke="#4493f8" stroke-width="1.2"/>
+<text x="299.62" y="197.00" font-size="11.5" text-anchor="middle" fill="#f0f6fc" font-weight="400" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace">1</text>
+<rect x="325.83" y="176.00" width="46.42" height="34.00" rx="2" fill="#10243e" stroke="#4493f8" stroke-width="1.2"/>
+<text x="349.04" y="197.00" font-size="11.5" text-anchor="middle" fill="#f0f6fc" font-weight="400" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace">2</text>
+<rect x="375.25" y="176.00" width="46.42" height="34.00" rx="2" fill="#10243e" stroke="#4493f8" stroke-width="1.2"/>
+<text x="398.46" y="197.00" font-size="11.5" text-anchor="middle" fill="#f0f6fc" font-weight="400" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace">3</text>
+<rect x="443.67" y="176.00" width="194.67" height="34.00" rx="2" fill="#2a1f47" stroke="#ab7df8" stroke-width="1.2"/>
+<text x="541.00" y="197.00" font-size="11.5" text-anchor="middle" fill="#f0f6fc" font-weight="400" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace">1</text>
+<rect x="660.33" y="176.00" width="46.42" height="34.00" rx="2" fill="#10243e" stroke="#4493f8" stroke-width="1.2"/>
+<text x="683.54" y="197.00" font-size="11.5" text-anchor="middle" fill="#f0f6fc" font-weight="400" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace">8</text>
+<rect x="709.75" y="176.00" width="46.42" height="34.00" rx="2" fill="#10243e" stroke="#4493f8" stroke-width="1.2"/>
+<text x="732.96" y="197.00" font-size="11.5" text-anchor="middle" fill="#f0f6fc" font-weight="400" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace">9</text>
+<rect x="759.17" y="176.00" width="46.42" height="34.00" rx="2" fill="#10243e" stroke="#4493f8" stroke-width="1.2"/>
+<text x="782.38" y="197.00" font-size="11.5" text-anchor="middle" fill="#f0f6fc" font-weight="400" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace">10</text>
+<rect x="808.58" y="176.00" width="46.42" height="34.00" rx="2" fill="#10243e" stroke="#4493f8" stroke-width="1.2"/>
+<text x="831.79" y="197.00" font-size="11.5" text-anchor="middle" fill="#f0f6fc" font-weight="400" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace">11</text>
+<text x="210.00" y="238.00" font-size="12" text-anchor="end" fill="#9198a1" font-weight="400">layer 2</text>
+<rect x="227.00" y="217.00" width="46.42" height="34.00" rx="2" fill="#10243e" stroke="#4493f8" stroke-width="1.2"/>
+<text x="250.21" y="238.00" font-size="11.5" text-anchor="middle" fill="#f0f6fc" font-weight="400" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace">0</text>
+<rect x="276.42" y="217.00" width="46.42" height="34.00" rx="2" fill="#10243e" stroke="#4493f8" stroke-width="1.2"/>
+<text x="299.62" y="238.00" font-size="11.5" text-anchor="middle" fill="#f0f6fc" font-weight="400" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace">1</text>
+<rect x="325.83" y="217.00" width="46.42" height="34.00" rx="2" fill="#10243e" stroke="#4493f8" stroke-width="1.2"/>
+<text x="349.04" y="238.00" font-size="11.5" text-anchor="middle" fill="#f0f6fc" font-weight="400" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace">2</text>
+<rect x="375.25" y="217.00" width="46.42" height="34.00" rx="2" fill="#10243e" stroke="#4493f8" stroke-width="1.2"/>
+<text x="398.46" y="238.00" font-size="11.5" text-anchor="middle" fill="#f0f6fc" font-weight="400" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace">3</text>
+<rect x="443.67" y="217.00" width="194.67" height="34.00" rx="2" fill="#2a1f47" stroke="#ab7df8" stroke-width="1.2"/>
+<text x="541.00" y="238.00" font-size="11.5" text-anchor="middle" fill="#f0f6fc" font-weight="400" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace">1</text>
+<rect x="660.33" y="217.00" width="46.42" height="34.00" rx="2" fill="#10243e" stroke="#4493f8" stroke-width="1.2"/>
+<text x="683.54" y="238.00" font-size="11.5" text-anchor="middle" fill="#f0f6fc" font-weight="400" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace">8</text>
+<rect x="709.75" y="217.00" width="46.42" height="34.00" rx="2" fill="#10243e" stroke="#4493f8" stroke-width="1.2"/>
+<text x="732.96" y="238.00" font-size="11.5" text-anchor="middle" fill="#f0f6fc" font-weight="400" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace">9</text>
+<rect x="759.17" y="217.00" width="46.42" height="34.00" rx="2" fill="#10243e" stroke="#4493f8" stroke-width="1.2"/>
+<text x="782.38" y="238.00" font-size="11.5" text-anchor="middle" fill="#f0f6fc" font-weight="400" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace">10</text>
+<rect x="808.58" y="217.00" width="46.42" height="34.00" rx="2" fill="#10243e" stroke="#4493f8" stroke-width="1.2"/>
+<text x="831.79" y="238.00" font-size="11.5" text-anchor="middle" fill="#f0f6fc" font-weight="400" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace">11</text>
+<rect x="222.00" y="130.00" width="204.67" height="126.00" rx="7" fill="none" stroke="#f0f6fc" stroke-width="1.7"/>
+<rect x="438.67" y="130.00" width="204.67" height="126.00" rx="7" fill="none" stroke="#f0f6fc" stroke-width="1.7"/>
+<rect x="655.33" y="130.00" width="204.67" height="126.00" rx="7" fill="none" stroke="#f0f6fc" stroke-width="1.7"/>
+<text x="20.00" y="302.00" font-size="12.5" text-anchor="start" fill="#9198a1" font-weight="400">Slab <tspan font-style='italic'>s</tspan> holds block ids</text>
+<text x="160.00" y="302.00" font-size="12.5" text-anchor="start" fill="#f0f6fc" font-weight="400" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace">s·k … s·k + k − 1</text>
+<text x="746.60" y="301.50" font-size="12" text-anchor="start" fill="#9198a1" font-weight="400">Mamba state, k = 1</text>
+<rect x="727.60" y="291.00" width="13.00" height="13.00" rx="3" fill="#2a1f47" stroke="#ab7df8" stroke-width="1.2"/>
+<text x="606.80" y="301.50" font-size="12" text-anchor="start" fill="#9198a1" font-weight="400">attention, k = 4</text>
+<rect x="587.80" y="291.00" width="13.00" height="13.00" rx="3" fill="#10243e" stroke="#4493f8" stroke-width="1.2"/>
+</svg>
