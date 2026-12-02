@@ -18,7 +18,14 @@ from vllm.logger import init_logger
 from vllm.utils.math_utils import cdiv, round_up
 from vllm.utils.torch_utils import get_dtype_size
 from vllm.v1.attention.backends.registry import MambaAttentionBackendEnum
-from vllm.v1.kv_cache_layout import _DIM_B, _DIM_L, KVCacheLayout
+from vllm.v1.kv_cache_layout import (
+    _DIM_B,
+    _DIM_L,
+    _LAYER_DIM_C,
+    _LAYER_DIM_H,
+    _LAYER_DIM_N,
+    KVCacheLayout,
+)
 
 if TYPE_CHECKING:
     from vllm.config import VllmConfig
@@ -626,14 +633,14 @@ class AttentionSpec(KVCacheSpec):
         """`cache` itself: its dim 1, the KV heads, is what TP shards.
 
         `cache` is this rank's `[B, H, N, C]` (or head-slot) layer view. Head
-        slots grouped by KV head (`kv_head_major_slots`) are cut by KV head.
-        Other custom `num_head_slots` are not cut: their view gets a dim 1 of
-        one.
+        slots (custom `num_head_slots`) are viewed `[B, H, N, slots, C]`: cut
+        by KV head if grouped by it (`kv_head_major_slots`), else not cut,
+        with an `H` of one.
         """
-        if self.kv_head_major_slots:
-            cache = cache.unflatten(1, (self.num_kv_heads, -1))
-        elif cache.shape[1] != self.num_kv_heads:
-            cache = cache.unsqueeze(1)
+        if cache.shape[_LAYER_DIM_H] != self.num_kv_heads:
+            heads = self.num_kv_heads if self.kv_head_major_slots else 1
+            cache = cache.unflatten(_LAYER_DIM_H, (heads, -1))
+            cache = cache.movedim(_LAYER_DIM_N, _LAYER_DIM_C)
         return {"": cache}
 
     @property
