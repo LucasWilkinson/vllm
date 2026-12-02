@@ -207,6 +207,80 @@ def fill_mm_prefix_query_ranges(
     return num_actual_tokens
 
 
+def build_doc_range_segments(
+    common_attn_metadata: CommonAttentionMetadata,
+) -> CommonAttentionMetadata | None:
+    """Split a step's requests into rows that a varlen kernel can mask.
+
+    A token in an inclusive range `[s, t]` of `mm_req_doc_ranges` attends to
+    keys `[0, t]`; every other token attends causally. A varlen kernel masks a
+    whole row one way, so each run of a request's tokens that are in the same
+    range, or in none, becomes a row of its own. A row's keys end at its last
+    token, and it is non-causal if its tokens are in a range.
+
+    A 10-token prompt with ranges `[(0, 6), (7, 9)]`, scheduled in one step,
+    becomes two non-causal rows: 7 queries over 7 keys, then 3 queries over
+    10 keys.
+
+    Returns:
+        The step with one row per segment, or None if no scheduled token is in
+        a range. Rows of one request share its block table. `causal` is False
+        if no row is causal, else an int32 flag per row.
+
+    """
+    num_reqs = common_attn_metadata.num_reqs
+    query_start_loc_cpu = common_attn_metadata.query_start_loc_cpu[: num_reqs + 1]
+    query_start_loc = query_start_loc_cpu.numpy()
+    # Exact for prefill rows, which are the only ones with ranges.
+    seq_lens_cpu = common_attn_metadata.seq_lens_cpu_upper_bound
+    assert seq_lens_cpu is not None
+
+    # The [s, t] of each scheduled token's range, or (-1, -1).
+    token_ranges = np.empty((query_start_loc[-1], 2), dtype=np.int32)
+    if not fill_mm_prefix_query_ranges(
+        token_ranges,
+        common_attn_metadata.mm_req_doc_ranges,
+        query_start_loc_cpu,
+        seq_lens_cpu,
+    ):
+        return None
+    range_ends = token_ranges[:, 1]
+
+    # A segment starts where a request starts or the range changes.
+    range_starts = np.flatnonzero(np.diff(range_ends)) + 1
+    seg_start_loc = np.union1d(query_start_loc, range_starts).astype(np.int32)
+    seg_start, seg_end = seg_start_loc[:-1], seg_start_loc[1:]
+    seg_req = np.searchsorted(query_start_loc, seg_start, side="right") - 1
+    # A segment's keys stop before its request's later tokens.
+    later_tokens = query_start_loc[seg_req + 1] - seg_end
+    seg_seq_lens_cpu = torch.from_numpy(seq_lens_cpu.numpy()[seg_req] - later_tokens)
+    # A single query attends to the same keys either way. Calling it
+    # non-causal lets a step of ranges and decodes mask every row one way.
+    causal = (range_ends[seg_start] < 0) & (seg_end - seg_start > 1)
+
+    device = common_attn_metadata.block_table_tensor.device
+    seg_req_gpu = async_tensor_h2d(seg_req, device)
+    seg_start_loc_cpu = torch.from_numpy(seg_start_loc)
+    return CommonAttentionMetadata(
+        query_start_loc=async_tensor_h2d(seg_start_loc_cpu, device),
+        query_start_loc_cpu=seg_start_loc_cpu,
+        seq_lens=common_attn_metadata.seq_lens.index_select(0, seg_req_gpu)
+        - async_tensor_h2d(later_tokens, device),
+        num_reqs=len(seg_req),
+        num_actual_tokens=common_attn_metadata.num_actual_tokens,
+        max_query_len=int((seg_end - seg_start).max()),
+        max_seq_len=int(seg_seq_lens_cpu.max()),
+        block_table_tensor=common_attn_metadata.block_table_tensor.index_select(
+            0, seg_req_gpu
+        ),
+        slot_mapping=common_attn_metadata.slot_mapping,
+        causal=(
+            async_tensor_h2d(causal.astype(np.int32), device) if causal.any() else False
+        ),
+        seq_lens_cpu_upper_bound=seg_seq_lens_cpu,
+    )
+
+
 _FLASHINFER_LAYOUT_NAMES = {
     "LBNHC": "NHD",
     "LBHNC": "HND",
