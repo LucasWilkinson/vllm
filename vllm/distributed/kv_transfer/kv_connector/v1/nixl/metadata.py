@@ -58,7 +58,8 @@ HB_NOTIF_PREFIX = "HB:"
 #      region_members and the cache group of each layer
 #  17: Export remote_blocks_expiry_time for P blocks too, plus
 #      remote_lease_extension; the consumer gates every remote read on it
-#  18: Replace num_blocks with the now required per-region region_num_blocks
+#  18: Replace num_blocks with the now required per-region region_num_blocks,
+#      remove physical_blocks_per_logical_kv_block
 #
 NIXL_CONNECTOR_VERSION: int = 18
 
@@ -76,7 +77,6 @@ class NixlAgentMetadata:
     block_size: int
     ssm_sizes: tuple[int, int]
     attn_backend_name: str
-    physical_blocks_per_logical_kv_block: int
     region_group_ids: list[int] | None = None
     region_names: list[str] | None = None
     region_mem_types: list[str] | None = None
@@ -266,8 +266,6 @@ class RemoteMeta:
 @dataclass(slots=True)
 class ReqMeta:
     local_block_ids: BlockIds
-    # To be used when logical block size does not match the kernel block size
-    local_physical_block_ids: BlockIds
     tp_size: int
     dcp_size: int = 1
     # Per-KV-cache-group logical blocks this rank already holds, i.e. its
@@ -322,7 +320,6 @@ class NixlConnectorMetadata(KVConnectorMetadata):
     ) -> ReqMeta:
         return ReqMeta(
             local_block_ids=local_block_ids,
-            local_physical_block_ids=local_block_ids,
             # P workers don't need to receive these from proxy here.
             tp_size=kv_transfer_params.get("tp_size", 1),
             dcp_size=kv_transfer_params.get("dcp_size", 1),

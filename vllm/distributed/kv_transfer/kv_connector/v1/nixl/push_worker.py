@@ -150,16 +150,11 @@ class NixlPushConnectorWorker(NixlBaseConnectorWorker):
         self, agent_metadata: NixlAgentMetadata
     ) -> None:
         super()._validate_remote_parallel_config(agent_metadata)
-        local = (self.block_size, self._physical_blocks_per_logical_kv_block)
-        remote = (
-            agent_metadata.block_size,
-            agent_metadata.physical_blocks_per_logical_kv_block,
-        )
-        if local != remote:
+        if self.block_size != agent_metadata.block_size:
             raise NotImplementedError(
-                "NixlPushConnector requires identical P/D block sizes. Kernel "
-                "block size and kernel blocks per logical block: local "
-                f"{local}, remote engine {agent_metadata.engine_id} {remote}."
+                "NixlPushConnector requires identical P/D block sizes: local "
+                f"{self.block_size}, remote engine {agent_metadata.engine_id} "
+                f"{agent_metadata.block_size}."
             )
 
     # --- Lifecycle ----------------------------------------------------- #
@@ -225,9 +220,6 @@ class NixlPushConnectorWorker(NixlBaseConnectorWorker):
 
         # D-side: track reqs waiting for P to push.
         for req_id, meta in metadata.reqs_to_recv.items():
-            meta.local_physical_block_ids = self._logical_to_kernel_block_ids(
-                meta.local_block_ids, self._physical_blocks_per_logical_kv_block
-            )
             assert meta.remote is not None
             remote_engine_id = meta.remote.engine_id
             # Update last activity from this remote (same as pull), but only for
@@ -241,7 +233,7 @@ class NixlPushConnectorWorker(NixlBaseConnectorWorker):
                 "Num local_block_ids: %s. Num remote_block_ids: %s. ",
                 req_id,
                 remote_engine_id,
-                len(meta.local_physical_block_ids),
+                len(meta.local_block_ids),
                 len(meta.remote.block_ids),
             )
             self._recving_metadata[req_id] = meta
@@ -592,18 +584,11 @@ class NixlPushConnectorWorker(NixlBaseConnectorWorker):
         # how pull-mode transfers touch _engine_last_active in start_load_kv.
         self._engine_last_active[decode_engine_id] = time.perf_counter()
 
-        logical_local = self._as_grouped_block_ids(local_block_ids)
-        logical_remote = self._as_grouped_block_ids(remote_block_ids)
-        physical_local = self._logical_to_kernel_block_ids(
-            logical_local, self._physical_blocks_per_logical_kv_block
-        )
-
         push_meta = ReqMeta(
-            local_block_ids=logical_local,
-            local_physical_block_ids=physical_local,
+            local_block_ids=self._as_grouped_block_ids(local_block_ids),
             tp_size=self.world_size,
             remote=RemoteMeta(
-                block_ids=logical_remote,
+                block_ids=self._as_grouped_block_ids(remote_block_ids),
                 host="",
                 port=0,
                 engine_id=decode_engine_id,
@@ -641,15 +626,8 @@ class NixlPushConnectorWorker(NixlBaseConnectorWorker):
         remote_info = self.transfer_topo.get_engine_info(engine_id)
         tp_ratio = self.transfer_topo.tp_ratio(remote_info.remote_tp_size)
 
-        # Expand D's logical IDs using the ratio learned during the
-        # NIXL handshake. ``meta`` is freshly built by
-        # ``_do_start_push_kv`` so mutating it here is safe.
-        meta.remote.block_ids = self._logical_to_kernel_block_ids(
-            meta.remote.block_ids,
-            remote_info.remote_physical_blocks_per_logical,
-        )
         remote_block_ids = meta.remote.block_ids
-        local_block_ids = meta.local_physical_block_ids
+        local_block_ids = meta.local_block_ids
         if not self._single_remote_stage(engine_id).pairs.groups_match:
             raise NotImplementedError(
                 "NixlPushConnector does not support different producer and "
@@ -748,12 +726,9 @@ class NixlPushConnectorWorker(NixlBaseConnectorWorker):
         Returns the in-flight transfer handle (so the caller can track all of
         a request's handles atomically), or `None` if nothing was submitted.
         """
-        assert self.transfer_topo is not None
         remote_rank = read_spec.remote_rank
         local_block_ids = read_spec.local_block_ids
         remote_block_ids = read_spec.remote_block_ids
-
-        remote_info = self.transfer_topo.get_engine_info(dst_engine_id)
 
         notif_id = f"{remote_request_id}:{self.world_size}".encode()
 
@@ -763,12 +738,9 @@ class NixlPushConnectorWorker(NixlBaseConnectorWorker):
 
         # Prefix caching: D allocated only uncached blocks, so on a partial hit it
         # sends fewer than P's. End-trim P's blocks to that same suffix so we WRITE only
-        # the uncomputed tail into D's slots. Runs on kernel ids, post-expansion.
+        # the uncomputed tail into D's slots.
         remote_block_ids, local_block_ids = self._apply_prefix_caching(
-            decode_block_ids=remote_block_ids,
-            prefill_block_ids=local_block_ids,
-            decode_physical_per_logical=remote_info.remote_physical_blocks_per_logical,
-            prefill_physical_per_logical=self._physical_blocks_per_logical_kv_block,
+            decode_block_ids=remote_block_ids, prefill_block_ids=local_block_ids
         )
 
         local_block_ids = list(local_block_ids)
@@ -791,7 +763,6 @@ class NixlPushConnectorWorker(NixlBaseConnectorWorker):
         remote_block_descs_ids = self._compute_desc_ids(
             block_ids=remote_block_ids,
             block_size_ratio=None,
-            physical_blocks_per_logical=remote_info.remote_physical_blocks_per_logical,
             region_num_blocks=stage.region_num_blocks,
             pairs=(pairs.remote, pairs.group),
             ssm_regions=pairs.remote_ssm_regions,
@@ -799,7 +770,6 @@ class NixlPushConnectorWorker(NixlBaseConnectorWorker):
         local_block_descs_ids = self._compute_desc_ids(
             block_ids=local_block_ids,
             block_size_ratio=None,
-            physical_blocks_per_logical=self._physical_blocks_per_logical_kv_block,
             region_num_blocks=self.region_num_blocks,
             pairs=(pairs.local, pairs.group),
         )

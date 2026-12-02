@@ -56,19 +56,16 @@ class NixlPullConnectorWorker(NixlBaseConnectorWorker):
         self._send_heartbeats(metadata)
 
         for req_id, meta in metadata.reqs_to_recv.items():
-            meta.local_physical_block_ids = self._logical_to_kernel_block_ids(
-                meta.local_block_ids, self._physical_blocks_per_logical_kv_block
-            )
             assert meta.remote is not None
-            # Remote block IDs are kept logical here; expanded in
-            # _read_blocks_for_req using the remote engine's phys ratio.
+            # Remote block IDs of split remote blocks are expanded in
+            # _read_blocks_for_req.
             remote_engine_id = meta.remote.engine_id
             logger.debug(
                 "start_load_kv for request %s from remote engine %s. "
                 "Num local_block_ids: %s. Num remote_block_ids: %s. ",
                 req_id,
                 remote_engine_id,
-                len(meta.local_physical_block_ids),
+                len(meta.local_block_ids),
                 len(meta.remote.block_ids),
             )
             # Full local hits and aborted cleanup only notify P; no recv is awaited.
@@ -137,7 +134,7 @@ class NixlPullConnectorWorker(NixlBaseConnectorWorker):
         clock_offset = self._engine_clock_offset.get(remote.engine_id)
         # No read for a full local hit; no deadline (older peer): read as before.
         if (
-            not meta.local_physical_block_ids
+            not meta.local_block_ids
             or remote.blocks_expiry_time is None
             or clock_offset is None
         ):
@@ -221,13 +218,12 @@ class NixlPullConnectorWorker(NixlBaseConnectorWorker):
         dcp_active = self.dcp_size > 1 or remote_info.remote_dcp_size > 1
         different_block_sizes = (
             self.block_size != remote_info.remote_block_size
-            or remote_info.remote_physical_blocks_per_logical
-            != self._physical_blocks_per_logical_kv_block
+            or remote_info.remote_physical_blocks_per_logical != 1
         )
         block_size_ratio = self.transfer_topo.block_size_ratio(
             remote_info.remote_block_size
         )
-        local_block_ids = meta.local_physical_block_ids
+        local_block_ids = meta.local_block_ids
         if (
             local_block_ids
             and different_block_sizes
@@ -296,14 +292,10 @@ class NixlPullConnectorWorker(NixlBaseConnectorWorker):
                 )
             if self.block_size != remote_info.remote_block_size:
                 raise NotImplementedError(
-                    "Region-mapped NIXL transfers require matching physical block sizes"
+                    "Region-mapped NIXL transfers require matching block sizes"
                 )
-            remote_physical_block_ids = self._logical_to_kernel_block_ids(
-                meta.remote.block_ids,
-                remote_info.remote_physical_blocks_per_logical,
-            )
             remote_by_region = self._block_ids_by_region(
-                remote_physical_block_ids, remote_region_groups
+                meta.remote.block_ids, remote_region_groups
             )
             local_by_region = self._block_ids_by_region(
                 local_block_ids, local_region_groups
@@ -319,21 +311,15 @@ class NixlPullConnectorWorker(NixlBaseConnectorWorker):
                 transfer_groups = self.kv_cache_config.transfer_group_ids
                 num_computed_blocks = [
                     meta.local_num_computed_blocks[transfer_groups[group]]
-                    * self._physical_blocks_per_logical_kv_block
                     for group in local_region_groups
                 ]
                 num_remote_blocks = cdiv(
                     meta.remote.num_tokens, remote_info.remote_block_size
                 )
-            elif any(local_by_region) and (
-                dcp_active
-                or remote_info.remote_physical_blocks_per_logical
-                != self._physical_blocks_per_logical_kv_block
-            ):
+            elif any(local_by_region) and dcp_active:
                 raise NotImplementedError(
-                    "Region-mapped pulls with DCP or different logical block sizes "
-                    "require remote_num_tokens, per-group prefix counts "
-                    "and unshared regions"
+                    "Region-mapped pulls with DCP require remote_num_tokens, "
+                    "per-group prefix counts and unshared regions"
                 )
             read_specs = [
                 ReadSpec(
@@ -356,13 +342,13 @@ class NixlPullConnectorWorker(NixlBaseConnectorWorker):
             ]
         elif not dcp_active and different_block_sizes:
             assert meta.remote.num_tokens is not None
-            meta.remote.block_ids = self._logical_to_kernel_block_ids(
+            meta.remote.block_ids = self._split_block_ids(
                 meta.remote.block_ids,
                 remote_info.remote_physical_blocks_per_logical,
             )
             local_ids, remote_ids, meta.covered_sub_blocks = (
                 self._pair_blocks_by_last_token(
-                    meta.local_physical_block_ids,
+                    meta.local_block_ids,
                     meta.remote.block_ids,
                     meta.remote.num_tokens,
                     block_size_ratio,
@@ -379,7 +365,7 @@ class NixlPullConnectorWorker(NixlBaseConnectorWorker):
             ]
         else:
             remote_logical_block_ids = meta.remote.block_ids
-            meta.remote.block_ids = self._logical_to_kernel_block_ids(
+            meta.remote.block_ids = self._split_block_ids(
                 remote_logical_block_ids,
                 remote_info.remote_physical_blocks_per_logical,
             )
@@ -420,30 +406,27 @@ class NixlPullConnectorWorker(NixlBaseConnectorWorker):
                                 meta.local_num_computed_blocks[g]
                             ),
                         )
-                    local_physical_ids = self._logical_to_kernel_block_ids(
-                        local_ids, self._physical_blocks_per_logical_kv_block
-                    )
-                    remote_physical_ids = self._logical_to_kernel_block_ids(
+                    remote_physical_ids = self._split_block_ids(
                         remote_ids,
                         remote_info.remote_physical_blocks_per_logical,
                     )
                     # DCP requires equal logical block sizes, so the lists start
                     # and end at the same token and pair by position.
                     if block_size_ratio > 1:
-                        local_physical_ids, remote_physical_ids = (
+                        local_ids, remote_physical_ids = (
                             self._map_block_ids_for_block_size_ratio(
-                                local_physical_ids,
+                                local_ids,
                                 remote_physical_ids,
                                 block_size_ratio,
                             )
                         )
                 else:
-                    local_physical_ids = group_ids(meta.local_physical_block_ids, rank)
+                    local_ids = group_ids(meta.local_block_ids, rank)
                     remote_physical_ids = group_ids(meta.remote.block_ids, rank)
                 read_specs.append(
                     ReadSpec(
                         remote_rank=rank,
-                        local_block_ids=local_physical_ids,
+                        local_block_ids=local_ids,
                         remote_block_ids=remote_physical_ids,
                     )
                 )
@@ -628,9 +611,6 @@ class NixlPullConnectorWorker(NixlBaseConnectorWorker):
                 local_block_ids, remote_block_ids = self._apply_prefix_caching(
                     decode_block_ids=local_block_ids,
                     prefill_block_ids=remote_block_ids,
-                    decode_physical_per_logical=(
-                        self._physical_blocks_per_logical_kv_block
-                    ),
                     prefill_physical_per_logical=(
                         remote_info.remote_physical_blocks_per_logical
                     ),
@@ -654,7 +634,6 @@ class NixlPullConnectorWorker(NixlBaseConnectorWorker):
         local_block_descs_ids = self._compute_desc_ids(
             block_ids=local_block_ids,
             block_size_ratio=block_size_ratio,
-            physical_blocks_per_logical=self._physical_blocks_per_logical_kv_block,
             region_num_blocks=self.region_num_blocks,
             pairs=(pairs.local, pairs.local if by_region else pairs.group),
         )

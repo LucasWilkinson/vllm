@@ -663,7 +663,6 @@ class FakeNixlConnectorWorker(NixlConnectorWorker):
                     block_size=self.block_size,
                     ssm_sizes=(0, 0),
                     attn_backend_name=self.backend_name,
-                    physical_blocks_per_logical_kv_block=1,
                     region_num_blocks=self.region_num_blocks,
                     region_group_ids=self.region_group_ids,
                     region_mem_types=self.region_mem_types,
@@ -1251,7 +1250,6 @@ class TestNixlHandshake:
                 block_size=worker.block_size,
                 ssm_sizes=(0, 0),
                 attn_backend_name=worker.backend_name,
-                physical_blocks_per_logical_kv_block=1,
             )
             _advertise_one_layer_per_region(worker, meta)
 
@@ -1316,7 +1314,6 @@ class TestNixlHandshake:
                 block_size=worker.block_size,
                 ssm_sizes=(0, 0),
                 attn_backend_name=worker.backend_name,
-                physical_blocks_per_logical_kv_block=1,
             )
             _advertise_one_layer_per_region(worker, meta)
 
@@ -1372,7 +1369,6 @@ class TestNixlHandshake:
             block_size=worker.block_size,
             ssm_sizes=(0, 0),
             attn_backend_name=worker.backend_name,
-            physical_blocks_per_logical_kv_block=1,
         )
 
         assert worker._build_fa_remote(plan, meta, block_size_ratio=1).tolist() == [
@@ -1436,7 +1432,6 @@ class TestNixlHandshake:
                 block_size=worker.block_size,
                 ssm_sizes=(0, 0),
                 attn_backend_name=worker.backend_name,
-                physical_blocks_per_logical_kv_block=1,
             )
             _advertise_one_layer_per_region(worker, meta)
             worker.add_remote_agent(meta, remote_tp_size=1)
@@ -1461,7 +1456,6 @@ class TestNixlHandshake:
                 block_size=worker2.block_size,
                 ssm_sizes=(0, 0),
                 attn_backend_name=worker2.backend_name,
-                physical_blocks_per_logical_kv_block=1,
             )
             _advertise_one_layer_per_region(worker2, bad_meta)
             with pytest.raises(AssertionError):
@@ -1558,7 +1552,6 @@ class TestNixlHandshake:
             block_size=worker.block_size,
             ssm_sizes=(0, 0),
             attn_backend_name=worker.backend_name,
-            physical_blocks_per_logical_kv_block=1,
         )
         _advertise_one_layer_per_region(worker, meta)
         return worker, meta, mla_len, draft_len
@@ -1757,7 +1750,6 @@ class TestNixlHandshake:
                 block_size=worker.block_size,
                 ssm_sizes=(0, 0),
                 attn_backend_name=worker.backend_name,
-                physical_blocks_per_logical_kv_block=1,
             )
             _advertise_one_layer_per_region(worker, meta)
 
@@ -1817,7 +1809,6 @@ class TestNixlHandshake:
                 block_size=worker.block_size,
                 ssm_sizes=(0, 0),
                 attn_backend_name=worker.backend_name,
-                physical_blocks_per_logical_kv_block=1,
             )
             _advertise_one_layer_per_region(worker, bad_meta)
 
@@ -1921,7 +1912,6 @@ class TestNixlHandshake:
             block_size=worker.block_size,
             ssm_sizes=(0, 0),
             attn_backend_name=worker.backend_name,
-            physical_blocks_per_logical_kv_block=1,
         )
         _advertise_one_layer_per_region(worker, meta)
 
@@ -2578,7 +2568,6 @@ def recv_worker():
     worker.transfer_topo.get_engine_info.return_value = SimpleNamespace(
         remote_block_size=16, remote_physical_blocks_per_logical=1
     )
-    worker._physical_blocks_per_logical_kv_block = 1
     worker._recving_metadata = {"request": MagicMock(local_block_ids=([1, 2, 3],))}
     worker._engine_clock_offset = {}
     worker._remote_leases = {}
@@ -3537,7 +3526,6 @@ class TestPeerReplacement:
         metadata = NixlConnectorMetadata()
         metadata.reqs_to_recv[req_id or f"{engine_id}-req"] = ReqMeta(
             local_block_ids=(blocks,),
-            local_physical_block_ids=(blocks,),
             tp_size=1,
             remote=RemoteMeta(
                 ([2],), "localhost", 1234, engine_id, f"{engine_id}-prefill"
@@ -5079,7 +5067,6 @@ def test_compatibility_hash_validation(
         block_size=prefill_block_size,
         ssm_sizes=(0, 0),
         attn_backend_name=decode_worker.backend_name,
-        physical_blocks_per_logical_kv_block=1,
     )
     handshake_payload = NixlHandshakePayload(
         compatibility_hash=remote_hash,

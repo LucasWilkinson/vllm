@@ -391,7 +391,6 @@ class _StubWriterWorker(NixlPushConnectorWorker):
         w._disconnected_remote_engines = set()
         w._invalid_remote_engines = set()
         w._handshake_lock = threading.RLock()
-        w._physical_blocks_per_logical_kv_block = 1
         w.region_group_ids = [0]
         w._packed_member_layouts = {}
         w._remote_stages = {}
@@ -644,8 +643,6 @@ class TestPushWriterStartLoadKv:
         # Stub heartbeats to a no-op; tests don't exercise the heartbeat
         # path here.
         monkeypatch.setattr(w, "_send_heartbeats", lambda metadata: None)
-        # Stub logical-to-kernel mapping used by reqs_to_recv.
-        monkeypatch.setattr(w, "_logical_to_kernel_block_ids", lambda x, ratio: x)
 
         meta = NixlConnectorMetadata()
         meta.push_registrations = {
@@ -704,7 +701,6 @@ def test_do_start_push_kv_defers_then_writes_when_handshake_ready(
     re-drive with the handshake ready the WRITE is issued with a correct
     ReqMeta."""
     w = _StubWriterWorker.fresh()
-    monkeypatch.setattr(w, "_logical_to_kernel_block_ids", lambda x, ratio: x)
     xfer_calls: list[dict[str, Any]] = []
     monkeypatch.setattr(w, "_xfer_blocks_for_req", lambda **kw: xfer_calls.append(kw))
 
@@ -746,7 +742,6 @@ def test_do_start_push_kv_drops_request_on_handshake_failure(
     the failure is logged. Blocks are reclaimed by the lease/watchdog, matching
     the old blocking behaviour."""
     w = _StubWriterWorker.fresh()
-    monkeypatch.setattr(w, "_logical_to_kernel_block_ids", lambda x, ratio: x)
     xfer_calls: list[dict[str, Any]] = []
     monkeypatch.setattr(w, "_xfer_blocks_for_req", lambda **kw: xfer_calls.append(kw))
     failures: list[dict[str, Any]] = []
@@ -817,7 +812,6 @@ def _eviction_worker(
     w.kv_caches_base_addr = {}
     w.tp_mappings = {}
     w.transfer_topo = None
-    monkeypatch.setattr(w, "_logical_to_kernel_block_ids", lambda blocks, ratio: blocks)
     w.writes = []
     monkeypatch.setattr(
         w, "_xfer_blocks_for_req", lambda req_id, meta: w.writes.append(req_id)
@@ -916,7 +910,6 @@ def test_start_load_kv_refreshes_engine_last_active_on_d_side(
     mid-stream once it passes its TTL."""
     w = _StubWriterWorker.fresh()
     monkeypatch.setattr(w, "_send_heartbeats", lambda metadata: None)
-    monkeypatch.setattr(w, "_logical_to_kernel_block_ids", lambda x, ratio: x)
     # Connected prefill engine (already handshaked in).
     w._remote_agents["prefill-engine"] = {(0, 0): "agent-p"}
 
@@ -1480,7 +1473,6 @@ class TestPushWriterNegative:
         """Empty metadata must not wake the writer or enqueue anything."""
         w = _StubWriterWorker.fresh()
         monkeypatch.setattr(w, "_send_heartbeats", lambda metadata: None)
-        monkeypatch.setattr(w, "_logical_to_kernel_block_ids", lambda x, ratio: x)
 
         meta = NixlConnectorMetadata()
         w.start_load_kv(meta)
@@ -1605,7 +1597,6 @@ class TestPushPipelineParallel:
             block_size=16,
             ssm_sizes=(0, 0),
             attn_backend_name="FLASH_ATTN",
-            physical_blocks_per_logical_kv_block=1,
             region_members=[["L0"], ["L1"], ["L2"], ["L3"]],
         )
 
@@ -1653,9 +1644,6 @@ class TestPushWriterMlaReplication:
                 rank_offset_factor=0,
             )
         }
-        monkeypatch.setattr(
-            w, "_logical_to_kernel_block_ids", lambda block_ids, ratio: block_ids
-        )
         w._remote_stages[engine_id] = remote_stage(
             region_pairs_by_index(1),
             region_num_blocks=[100],
@@ -1686,7 +1674,6 @@ class TestPushWriterMlaReplication:
 
         meta = ReqMeta(
             local_block_ids=([100, 101],),
-            local_physical_block_ids=([100, 101],),
             tp_size=1,
             remote=RemoteMeta(
                 block_ids=([200, 201],),
@@ -1743,9 +1730,6 @@ class TestPushWriterMlaReplication:
                 rank_offset_factor=0,
             )
         }
-        monkeypatch.setattr(
-            w, "_logical_to_kernel_block_ids", lambda block_ids, ratio: block_ids
-        )
         w.region_group_ids = [0, 1, 2, 3]
         w._remote_stages[engine_id] = remote_stage(
             region_pairs_by_index(4, groups=[0, 1, 2, 3]),
@@ -1765,7 +1749,6 @@ class TestPushWriterMlaReplication:
         block_ids = ([10], [20], [30], [40])
         meta = ReqMeta(
             local_block_ids=block_ids,
-            local_physical_block_ids=block_ids,
             tp_size=2,
             remote=RemoteMeta(
                 block_ids=([50], [60], [70], [80]),
@@ -1815,7 +1798,6 @@ class TestPushPrefixCaching:
         w.use_mla = False
         w.block_size = 16
         w.num_regions = 1
-        w._physical_blocks_per_logical_kv_block = 1
 
         w.transfer_topo = MagicMock()
         w.transfer_topo.get_engine_info.return_value = SimpleNamespace(
@@ -1842,12 +1824,11 @@ class TestPushPrefixCaching:
         }
         w.src_xfer_handles_by_block_size = {16: 2000}
 
-        # Stub only the NIXL WRITE; kernel expansion, prefix-cache trim, desc
+        # Stub only the NIXL WRITE; prefix-cache trim, desc
         # computation and count assertions all run for real.
         w.nixl_wrapper = MagicMock()
         w.nixl_wrapper.make_prepped_xfer.return_value = 7
         monkeypatch.setattr(w, "_ensure_handshake", lambda *a, **k: None)
-        monkeypatch.setattr(w, "_logical_to_kernel_block_ids", lambda x, ratio: x)
         return w, engine_id
 
     @staticmethod
@@ -1932,7 +1913,6 @@ def _agent_metadata(
         block_size=16,
         ssm_sizes=(0, 0),
         attn_backend_name="FLASH_ATTN",
-        physical_blocks_per_logical_kv_block=1,
         region_members=region_layers,
     )
 
@@ -1973,7 +1953,6 @@ def test_shared_region_reads_once_per_group_from_one_descriptor_list():
     desc_ids = worker._compute_desc_ids(
         block_ids=[[1, 2], [5]],
         block_size_ratio=None,
-        physical_blocks_per_logical=1,
         region_num_blocks=[4, 7],
         pairs=(pairs.local, pairs.group),
     )
@@ -2137,14 +2116,12 @@ def test_layer_descriptors_pair_layers_across_asymmetric_pp_split(
     local_ids = worker._compute_desc_ids(
         [[1, 2], [3]],
         None,
-        1,
         region_num_blocks=local_num_blocks,
         pairs=(pairs.local, pairs.group),
     )
     remote_ids = worker._compute_desc_ids(
         [[0, 1], [2]],
         None,
-        1,
         region_num_blocks=consumer.region_num_blocks,
         pairs=(pairs.remote, pairs.group),
     )
@@ -2270,15 +2247,10 @@ def test_layer_handshake_rejects_unsupported_geometry():
         worker.transfer_topo.get_engine_info(metadata.engine_id)
 
 
-@pytest.mark.parametrize(
-    ("remote_block_size", "remote_ppl"), [(8, 1), (32, 1), (16, 2)]
-)
-def test_push_handshake_rejects_different_block_sizes(
-    remote_block_size: int, remote_ppl: int
-):
+@pytest.mark.parametrize("remote_block_size", [8, 32])
+def test_push_handshake_rejects_different_block_sizes(remote_block_size: int):
     metadata = _agent_metadata([["a"]], [0xA000], [128])
     metadata.block_size = remote_block_size
-    metadata.physical_blocks_per_logical_kv_block = remote_ppl
     worker = _layer_routing_worker([["a"]], {"a": 0})
     worker.pcp_size = 1
 
