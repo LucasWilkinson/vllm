@@ -503,10 +503,12 @@ class MambaSpec(KVCacheSpec):
 
     @property
     def state_content_size_bytes(self) -> int:
-        return sum(
+        content_size = sum(
             prod(shape) * get_dtype_size(dtype)
             for (shape, dtype) in zip(self.shapes, self.dtypes)
         )
+        # Whole elements of every state, each viewed with its dtype across pages.
+        return round_up(content_size, math.lcm(*map(get_dtype_size, self.dtypes)))
 
     @property
     def real_page_size_bytes(self) -> int:
