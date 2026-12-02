@@ -54,6 +54,7 @@ from vllm.v1.attention.backends.mla.indexer import (
 )
 from vllm.v1.attention.backends.registry import MambaAttentionBackendEnum
 from vllm.v1.attention.backends.triton_attn import TritonAttentionBackend
+from vllm.v1.core.block_pool import BlockPool
 from vllm.v1.core.single_type_kv_cache_manager import (
     CircularBufferManager,
     FullAttentionManager,
@@ -377,7 +378,6 @@ def test_packed_mla_pp_pairs_asymmetric_strides_and_overlapping_layers(
         pairs = stage.pairs
         local_ids = producer._compute_desc_ids(
             [[1], [2], [3]],
-            producer.num_blocks,
             None,
             1,
             region_num_blocks=producer.region_num_blocks,
@@ -391,7 +391,6 @@ def test_packed_mla_pp_pairs_asymmetric_strides_and_overlapping_layers(
         ]
         remote_ids = producer._compute_desc_ids(
             [[3], [1], [2]],
-            metadata.num_blocks,
             None,
             1,
             region_num_blocks=stage.region_num_blocks,
@@ -490,12 +489,10 @@ def _register_overlaid_mla_worker(
     worker._is_csa_linear = False
     worker.vllm_config = MagicMock()
     worker.backend_name = "FLASHMLA"
-    worker.num_blocks = num_blocks
     worker.nixl_memory_type = "VRAM"
     worker.nixl_backends = None
     worker.nixl_wrapper = _RecordingNixl()
     worker._registered_descs = []
-    worker.dst_num_blocks = {}
     worker._remote_stages = {}
     worker._desc_is_dram_by_block_size = {}
     worker._desc_pos_by_block_size = {}
@@ -506,7 +503,6 @@ def _register_overlaid_mla_worker(
     worker.kv_cache_layout = "LBNHC"
     worker.host_buffer_kv_cache_layout = "LBNHC"
     worker._physical_blocks_per_logical_kv_block = 1
-    worker._logical_num_blocks = num_blocks
     worker.region_mem_types = []
     worker.region_group_ids = []
     worker._mixed_mem_types = False
@@ -798,7 +794,7 @@ def test_mla_hybrid_groups_read_only_their_own_regions(kda_only_tensor):
 
     desc_ids = worker._compute_desc_ids(
         block_ids=([1], [2], [3]),
-        dst_num_blocks=4,
+        region_num_blocks=worker.region_num_blocks,
         block_size_ratio=None,
         physical_blocks_per_logical=1,
         pairs=_own_pairs(worker),
@@ -853,7 +849,7 @@ def test_nixl_keeps_packed_sparse_mla_manager_block(indexer_backend, tokens_per_
         for name, b in backends.items()
     }
     worker = object.__new__(bw.NixlBaseConnectorWorker)
-    worker.block_size, worker.num_blocks, worker.attn_backends = 1152, 2, []
+    worker.block_size, worker.attn_backends = 1152, []
     worker._physical_blocks_per_logical_kv_block = 1
     worker.vllm_config = SimpleNamespace(
         cache_config=SimpleNamespace(
@@ -1008,14 +1004,15 @@ def test_token_major_kernel_rows_split_into_transfer_blocks(
     split = kernel_block_size // transfer_block_size
     page = caches[0].stride(0) * caches[0].element_size() // split
     assert worker.block_size == transfer_block_size
-    assert worker.num_blocks == caches[0].shape[0] * split
+    num_blocks = caches[0].shape[0] * split
+    assert worker.region_num_blocks == [num_blocks] * len(caches)
     assert worker._splits_padded_kernel_rows == (
         getattr(make_layer(kernel_block_size), "page_size_padded", None) is not None
     )
     expected_descs = [
         [cache.data_ptr() + block * page, page, 0]
         for cache in caches
-        for block in range(worker.num_blocks)
+        for block in range(num_blocks)
     ]
     np.testing.assert_array_equal(
         expand_strided_descs(worker.src_blocks_data),
@@ -1256,7 +1253,7 @@ def _make_remote_meta(
         agent_metadata=b"remote-agent-meta",
         device_id=0,
         kv_caches_base_addr=[0x10_000_000 * (i + 1) for i in range(num_regions)],
-        num_blocks=remote_num_logical * remote_ppl,
+        region_num_blocks=[remote_num_logical * remote_ppl] * num_regions,
         block_lens=[kernel_page] * num_regions,
         # Non-interleaved remote: consecutive blocks abut, so stride == page length.
         block_strides=[kernel_page] * num_regions,
@@ -1577,7 +1574,9 @@ def _run_hetero_case(
     remote_unified = (local_unified // local_block) * remote_block
     # The local page is split into sub-descs of one transfer unit each.
     desc_page = worker.block_len_per_layer[0] * unit // kernel
-    meta_r_num_blocks_bytes = (meta_r.num_blocks // remote_ppl) * remote_unified
+    meta_r_num_blocks_bytes = (
+        meta_r.region_num_blocks[0] // remote_ppl
+    ) * remote_unified
     covered_tokens = set()
     for _, lh, lids, rh, rids in nixl.xfers:
         larr, rarr = nixl.dlists[lh], nixl.dlists[rh]
@@ -2088,7 +2087,7 @@ def test_csa_linear_scratch_descs_follow_the_pages_they_overlay():
 
     desc_ids = worker._compute_desc_ids(
         block_ids=([1], [0], [1], [1]),
-        dst_num_blocks=2,
+        region_num_blocks=worker.region_num_blocks,
         block_size_ratio=None,
         physical_blocks_per_logical=1,
         pairs=_own_pairs(worker),
@@ -2104,7 +2103,7 @@ def test_csa_linear_selects_compressed_sparse_compressor_state_and_mamba_regions
 
     desc_ids = worker._compute_desc_ids(
         block_ids=([1], [0], [1], [1]),
-        dst_num_blocks=2,
+        region_num_blocks=worker.region_num_blocks,
         block_size_ratio=None,
         physical_blocks_per_logical=1,
         pairs=_own_pairs(worker),
@@ -2125,7 +2124,7 @@ def test_csa_linear_selects_compressed_sparse_compressor_state_and_mamba_regions
 
     mamba_only = worker._compute_desc_ids(
         block_ids=([], [], [1], [1]),
-        dst_num_blocks=2,
+        region_num_blocks=worker.region_num_blocks,
         block_size_ratio=None,
         physical_blocks_per_logical=1,
         pairs=_own_pairs(worker),
@@ -2192,7 +2191,7 @@ def test_csa_linear_remote_ple_is_copied_whole():
             0x40000,
         ],
         device_id=0,
-        num_blocks=2,
+        region_num_blocks=[2] * 4,
         block_lens=[256] * 4,
         block_strides=[256] * 4,
         kv_cache_layout="HND",
@@ -2356,7 +2355,7 @@ def test_ring_scratch_without_mamba_registers_and_addresses_its_own_regions():
     )
     desc_ids = worker._compute_desc_ids(
         block_ids=([1], [0]),
-        dst_num_blocks=2,
+        region_num_blocks=worker.region_num_blocks,
         block_size_ratio=None,
         physical_blocks_per_logical=1,
         pairs=(regions, groups),
@@ -2848,16 +2847,21 @@ def test_real_model_layout_pull_copies_every_page(model, p_layout, d_layout):
     p = _real_model_worker("P", p_config, p_kv_config, p_caches)
     d = _real_model_worker("D", d_config, d_kv_config, d_caches)
 
-    # Block ids run up from 1 on P and down from the last block on D.
+    # Each side's block pool hands out its ids; D takes its groups' blocks in
+    # the opposite order, so the two sides' ids differ.
     groups = d_kv_config.transfer_groups
-    p_ids: list[list[int]] = []
-    d_ids: list[list[int]] = []
-    for g in groups:
-        n = _blocks_per_request(g)
-        p_ids.append([1 + sum(map(len, p_ids)) + k for k in range(n)])
-        d_ids.append(
-            [d_kv_config.num_blocks - 1 - sum(map(len, d_ids)) - k for k in range(n)]
-        )
+
+    def allocate(kv_config, order):
+        pool = BlockPool(kv_config.num_blocks, False, kv_config.hash_block_size or 1)
+        side_groups = kv_config.transfer_groups
+        ids: list[list[int]] = [[] for _ in side_groups]
+        for i in order:
+            n = _blocks_per_request(side_groups[i])
+            ids[i] = [b.block_id for b in pool.get_new_blocks(n, side_groups[i])[:n]]
+        return ids
+
+    p_ids = allocate(p_kv_config, range(len(groups)))
+    d_ids = allocate(d_kv_config, reversed(range(len(groups))))
     for g, ids in zip(groups, p_ids):
         for layer in g.layer_names:
             for pos, block in enumerate(ids):

@@ -815,7 +815,6 @@ def _eviction_worker(
     w.nixl_wrapper = MagicMock()
     w._remote_stages = {}
     w.kv_caches_base_addr = {}
-    w.dst_num_blocks = {}
     w.tp_mappings = {}
     w.transfer_topo = None
     monkeypatch.setattr(w, "_logical_to_kernel_block_ids", lambda blocks, ratio: blocks)
@@ -1100,7 +1099,6 @@ class TestPushWriterNotifs:
             w, "_apply_prefix_caching", MagicMock(return_value=([[1]], [[1]]))
         )
         monkeypatch.setattr(w, "_compute_desc_ids", MagicMock(return_value=[0]))
-        w.dst_num_blocks = {w.engine_id: 8}
         w.region_num_blocks = [8]
         w._remote_stages[w.engine_id] = remote_stage(
             region_pairs_by_index(1), region_num_blocks=[8]
@@ -1599,7 +1597,7 @@ class TestPushPipelineParallel:
             agent_metadata=b"agent",
             kv_caches_base_addr=[10, 11, 12, 13],  # full 4-layer model
             device_id=0,
-            num_blocks=4,
+            region_num_blocks=[4] * 4,
             block_lens=[block_len] * 4,
             # Non-interleaved: consecutive blocks abut, so stride == block length.
             block_strides=[block_len] * 4,
@@ -1834,7 +1832,6 @@ class TestPushPrefixCaching:
                 rank_offset_factor=0,
             )
         }
-        w.dst_num_blocks = {engine_id: 10_000, w.engine_id: 10_000}
         w.region_num_blocks = [10_000]
         w._remote_stages = {
             engine_id: remote_stage(
@@ -1928,7 +1925,7 @@ def _agent_metadata(
         agent_metadata=b"agent",
         kv_caches_base_addr=base_addresses,
         device_id=7,
-        num_blocks=2,
+        region_num_blocks=[2] * len(base_addresses),
         block_lens=block_lens,
         block_strides=list(block_lens if block_strides is None else block_strides),
         kv_cache_layout="LBHNC",
@@ -1975,7 +1972,6 @@ def test_shared_region_reads_once_per_group_from_one_descriptor_list():
     assert (pairs.local, pairs.group) == ([0, 0, 1], [0, 1, 0])
     desc_ids = worker._compute_desc_ids(
         block_ids=[[1, 2], [5]],
-        dst_num_blocks=10,
         block_size_ratio=None,
         physical_blocks_per_logical=1,
         region_num_blocks=[4, 7],
@@ -2112,7 +2108,6 @@ def test_layer_descriptors_pair_layers_across_asymmetric_pp_split(
     """
     worker = _layer_routing_worker([["L3", "L4"], ["L5"]], {"L3": 0, "L4": 1, "L5": 0})
     worker.block_stride_per_layer = [256, 512]
-    worker.num_blocks = 4
     worker.region_num_blocks = local_num_blocks
     worker.device_id = 0
 
@@ -2122,7 +2117,6 @@ def test_layer_descriptors_pair_layers_across_asymmetric_pp_split(
         [128, 128, 128],
         [256, 512, 1024],
     )
-    consumer.num_blocks = 4
     consumer.region_num_blocks = remote_num_blocks
     pairs = worker._pair_regions(consumer)
     worker._select_remote_regions(consumer, pairs.remote_regions)
@@ -2142,7 +2136,6 @@ def test_layer_descriptors_pair_layers_across_asymmetric_pp_split(
     )
     local_ids = worker._compute_desc_ids(
         [[1, 2], [3]],
-        4,
         None,
         1,
         region_num_blocks=local_num_blocks,
@@ -2150,7 +2143,6 @@ def test_layer_descriptors_pair_layers_across_asymmetric_pp_split(
     )
     remote_ids = worker._compute_desc_ids(
         [[0, 1], [2]],
-        4,
         None,
         1,
         region_num_blocks=consumer.region_num_blocks,
@@ -2256,7 +2248,6 @@ def test_layer_handshake_rejects_unsupported_geometry():
     worker.use_mla = False
     worker.nixl_wrapper = MagicMock()
     worker.kv_caches_base_addr = defaultdict(dict)
-    worker.dst_num_blocks = {}
     worker.tp_mappings = {}
     worker.transfer_topo = TransferTopology(
         tp_rank=0,
@@ -2274,7 +2265,6 @@ def test_layer_handshake_rejects_unsupported_geometry():
     worker.nixl_wrapper.add_remote_agent.assert_not_called()
     worker.nixl_wrapper.prep_xfer_dlist.assert_not_called()
     assert not worker.tp_mappings
-    assert not worker.dst_num_blocks
     assert not worker.kv_caches_base_addr
     with pytest.raises(KeyError):
         worker.transfer_topo.get_engine_info(metadata.engine_id)

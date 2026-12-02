@@ -790,7 +790,6 @@ class NixlPushConnectorWorker(NixlBaseConnectorWorker):
         pairs = stage.pairs
         remote_block_descs_ids = self._compute_desc_ids(
             block_ids=remote_block_ids,
-            dst_num_blocks=self.dst_num_blocks[dst_engine_id],
             block_size_ratio=None,
             physical_blocks_per_logical=remote_info.remote_physical_blocks_per_logical,
             region_num_blocks=stage.region_num_blocks,
@@ -799,7 +798,6 @@ class NixlPushConnectorWorker(NixlBaseConnectorWorker):
         )
         local_block_descs_ids = self._compute_desc_ids(
             block_ids=local_block_ids,
-            dst_num_blocks=self.dst_num_blocks[self.engine_id],
             block_size_ratio=None,
             physical_blocks_per_logical=self._physical_blocks_per_logical_kv_block,
             region_num_blocks=self.region_num_blocks,

@@ -241,18 +241,18 @@ class NixlBaseConnectorWorker:
     def _compute_desc_ids(
         self,
         block_ids: BlockIds,
-        dst_num_blocks: int,
         block_size_ratio: float | None,
         physical_blocks_per_logical: int,
         pairs: tuple[Sequence[int], Sequence[int]],
-        region_num_blocks: list[int] | None = None,
+        region_num_blocks: list[int],
         ssm_regions: Sequence[int] | None = None,
     ) -> np.ndarray:
         """Compute NIXL descriptor IDs for given block IDs.
 
         `pairs` is `(regions, keys)`: region `regions[k]` is read at
         `block_ids[keys[k]]`, a cache group's blocks (a region's, for
-        region-mapped transfers).
+        region-mapped transfers). `region_num_blocks` gives this side's
+        (physical) blocks per region.
 
         `ssm_regions` lists this side's SSM regions in the order its SSM
         descriptors are built; it defaults to the local ones.
@@ -270,19 +270,11 @@ class NixlBaseConnectorWorker:
                 * ssm_regions_per_layer
             )
 
-        num_blocks = dst_num_blocks
+        fa_num_blocks = region_num_blocks
         if block_size_ratio is not None:
-            num_blocks = int(num_blocks * block_size_ratio)
-        if region_num_blocks is None:
-            region_num_blocks = [num_blocks] * (
-                self.num_regions or len(self.block_len_per_layer)
-            )
-        elif block_size_ratio is not None:
-            region_num_blocks = [
-                int(count * block_size_ratio) for count in region_num_blocks
-            ]
-        region_offsets = np.cumsum([0, *region_num_blocks[:-1]])
-        num_fa_descs = sum(region_num_blocks)
+            fa_num_blocks = [int(count * block_size_ratio) for count in fa_num_blocks]
+        region_offsets = np.cumsum([0, *fa_num_blocks[:-1]])
+        num_fa_descs = sum(fa_num_blocks)
 
         # All-attention fast path.
         if num_ssm_regions == 0:
@@ -300,11 +292,10 @@ class NixlBaseConnectorWorker:
             return np.concatenate(desc_ids)
 
         # Compute desc ids per group using the right stride: FA descs have
-        # num_blocks entries per region (kernel granularity, expanded by
-        # block_size_ratio for heterogeneous block sizes), SSM descs have
-        # logical_blocks entries per region (no kernel splitting, and never
+        # one entry per physical block of the region (expanded by
+        # block_size_ratio for heterogeneous block sizes), SSM descs one per
+        # logical block of the region (no kernel splitting, and never
         # ratio-expanded since state blocks are indivisible).
-        logical_blocks = dst_num_blocks // physical_blocks_per_logical
         if ssm_regions is None:
             ssm_regions = self._ssm_region_indices or range(
                 len(self.block_len_per_layer)
@@ -313,9 +304,15 @@ class NixlBaseConnectorWorker:
         # NOTE (NickLucche) SSM and Attention block regions can be exchanged
         # arbitrarily by manager. Therefore, descs are laid out as:
         #   [descs_fa (all regions) | descs_ssm (all SSM regions) | desc_ple].
-        # num_fa_descs offset must be computed per-engine since P and D can
-        # have different num_blocks (and thus different FA desc counts).
+        # Offsets are computed per engine since P and D can have different
+        # block counts per region (and thus different desc counts).
         num_ssm_descs = len(ssm_regions) * ssm_regions_per_layer
+        ssm_desc_counts = [
+            region_num_blocks[r] // physical_blocks_per_logical
+            for r in ssm_regions
+            for _ in range(ssm_regions_per_layer)
+        ]
+        ssm_desc_offsets = num_fa_descs + np.cumsum([0, *ssm_desc_counts])
         pair_regions = np.asarray(pairs[0], dtype=np.int64)
         pair_keys = np.asarray(pairs[1], dtype=np.int64)
         sub_descs = np.arange(ssm_regions_per_layer, dtype=np.int64)
@@ -338,11 +335,7 @@ class NixlBaseConnectorWorker:
                     ssm_desc_ids = (
                         slots[:, None] * ssm_regions_per_layer + sub_descs
                     ).ravel()
-                desc_ids = (
-                    ssm_desc_ids[:, None] * logical_blocks
-                    + blocks[None, :]
-                    + num_fa_descs
-                )
+                desc_ids = ssm_desc_offsets[ssm_desc_ids][:, None] + blocks[None, :]
             else:
                 raise ValueError(
                     f"Unknown spec type {self._group_spec_types[i]} at index {i}"
@@ -386,8 +379,12 @@ class NixlBaseConnectorWorker:
             if has_ssm_descs and ssm_idx is not None
             else 0
         )
+        ple_region = self._ple_region_index
         sharded_desc_end = num_descs - (
-            self._logical_num_blocks if self._ple_region_index is not None else 0
+            0
+            if ple_region is None
+            else self.region_num_blocks[ple_region]
+            // self._physical_blocks_per_logical_kv_block
         )
         assert num_fa_descs <= sharded_desc_end
 
@@ -983,7 +980,6 @@ class NixlBaseConnectorWorker:
         # MLA is either fully replicated or fully sharded across transfer ranks.
         self.dcp_rank = self.transfer_tp_rank % self.dcp_size
 
-        self.num_blocks = kv_cache_config.num_blocks
         self.enable_permute_local_kv = False
         self.enable_heterogeneous_attn_post_process = False
 
@@ -1094,9 +1090,6 @@ class NixlBaseConnectorWorker:
         # Per-source split handles, keyed by (tp_ratio, remote_block_size).
         self.src_xfer_handles_by_tp_ratio: dict[tuple[int, int], list[int]] = {}
         self._dram_src_handles_by_tp_ratio: dict[tuple[int, int], list[int | None]] = {}
-        # Map of engine_id -> num_blocks. All ranks in the same deployment will
-        # have the same number of blocks.
-        self.dst_num_blocks: dict[EngineId, int] = {}
         # engine_id -> pp_rank -> how that stage's regions pair with ours and its
         # dst handles. A PP=1 remote is a single stage 0.
         self._remote_stages: dict[EngineId, dict[int, _RemoteStage]] = {}
@@ -1276,8 +1269,6 @@ class NixlBaseConnectorWorker:
         check_compressed_kernel_split(
             self.vllm_config, self.kv_cache_config, kernel_block_size
         )
-        # Number of blocks not accounting for kernel block mismatches
-        self._logical_num_blocks = self.num_blocks
         if self.block_size != kernel_block_size:
             logger.info_once(
                 "User-specified logical block size (%s) does not match"
@@ -1290,7 +1281,6 @@ class NixlBaseConnectorWorker:
                 self.block_size // kernel_block_size
             )
             self.block_size = kernel_block_size
-            self.num_blocks *= self._physical_blocks_per_logical_kv_block
 
     def _validate_csa_linear_tp_layout(self, remote_tp_size: int) -> None:
         """Reject P/D pairs whose main-KV pages have different head layouts.
@@ -1761,7 +1751,7 @@ class NixlBaseConnectorWorker:
         registration_ranges: dict[tuple[int, str], tuple[int, int, int]] = {}
         region_mem_types: list[str] = []
         seen_base_addresses: list[int] = []
-        seen_region_keys: list[tuple[int, int]] = []
+        seen_region_keys: list[tuple[int, int, int]] = []
         self._ssm_region_indices = []
         region_groups: list[set[int]] = []
         self._ple_block_len = None
@@ -1801,10 +1791,6 @@ class NixlBaseConnectorWorker:
         )
         for layer_name in layer_names:
             cache = xfer_buffers[layer_name]
-            # NOTE (NickLucche) Hybrid SSM mamba/FA physical page_size may differ when
-            # kernel requires a specific block size. This leads to SSM and FA layers
-            # having different num_blocks.
-            # `_physical_blocks_per_logical_kv_block` ratio is used to adjust for this.
             layer_spec = self._layer_specs.get(layer_name)
             if layer_spec is None:
                 logger.debug(
@@ -1814,8 +1800,7 @@ class NixlBaseConnectorWorker:
                 )
                 continue
             group_index = self.kv_cache_config.transfer_group_index_by_layer[layer_name]
-            # `layer_spec.page_size_bytes` only accounts for logical page_size, that is
-            # the page_size assuming constant `self._logical_num_blocks`.
+            # `layer_spec.page_size_bytes` only accounts for the logical page_size.
             physical_page_size = (
                 layer_spec.page_size_bytes
                 if isinstance(layer_spec, MambaSpec)
@@ -1823,16 +1808,14 @@ class NixlBaseConnectorWorker:
                 // self._physical_blocks_per_logical_kv_block
             )
             group = self.kv_cache_config.transfer_groups[group_index]
-            if group.host_resident:
-                logical_num_blocks = self.kv_cache_config.hisparse_host_num_blocks
-                assert logical_num_blocks is not None
-            else:
-                logical_num_blocks = self.kv_cache_config.num_blocks
             group_id = group_index
+            # Physical blocks of the layer's group; Mamba state views split
+            # their pages by the same ratio.
             num_blocks = (
-                logical_num_blocks
-                if isinstance(layer_spec, MambaSpec)
-                else logical_num_blocks * self._physical_blocks_per_logical_kv_block
+                self.kv_cache_config.num_blocks_per_group()[
+                    self.kv_cache_config.transfer_group_ids[group_index]
+                ]
+                * self._physical_blocks_per_logical_kv_block
             )
             is_mla_region = isinstance(layer_spec, MLAAttentionSpec)
             logger.debug(
@@ -1987,18 +1970,17 @@ class NixlBaseConnectorWorker:
 
             for base_addr, block_len, block_stride in region_specs:
                 # Overlaid groups can page the same bytes with different page
-                # sizes (DSv4.1 SWA, indexer and compressor caches), so views at
-                # one address share a region only if their block_len matches.
-                # A packed PP producer keeps one region per layer.
-                region_key = (base_addr, block_len)
+                # sizes and block strides (DSv4.1 SWA, indexer and compressor
+                # caches), so views at one address share a region only if
+                # both match. A packed PP producer keeps one region per layer.
+                region_key = (base_addr, block_len, block_stride)
                 if region_key in seen_region_keys and not split_packed_rows:
                     region_index = seen_region_keys.index(region_key)
                     assert region_mem_types[region_index] == mem_type
                     self._region_is_mla[region_index] |= is_mla_region
-                    if is_mla_region:
-                        self.block_len_per_layer[region_index] = block_len
-                        self.block_stride_per_layer[region_index] = block_stride
-                        self.region_num_blocks[region_index] = num_blocks
+                    self.region_num_blocks[region_index] = max(
+                        self.region_num_blocks[region_index], num_blocks
+                    )
                     if self.region_group_ids[region_index] != group_id:
                         self.region_group_ids[region_index] = _SHARED_REGION_GROUP_ID
                     region_groups[region_index].add(group_id)
@@ -2071,8 +2053,6 @@ class NixlBaseConnectorWorker:
         self.num_regions = len(seen_base_addresses)
         self.region_mem_types = region_mem_types
         self._mixed_mem_types = len(set(region_mem_types)) > 1
-        if self._has_mamba:
-            self.region_num_blocks = [self.num_blocks] * self.num_regions
 
         self._set_region_layers(region_layers)
         self._packed_member_layouts = packed_member_layouts
@@ -2103,15 +2083,13 @@ class NixlBaseConnectorWorker:
             self._registered_descs.append(descs)
 
         self.device_kv_caches = kv_caches
-        self.dst_num_blocks[self.engine_id] = self.num_blocks
 
         if self._has_mamba:
             logger.info(
-                "Hybrid SSM registration: num_blocks=%s, "
-                "logical_num_blocks=%s, ratio=%s, num_regions=%s, "
-                "num_descs=%s, mamba_ssm_size=%s, block_len_per_layer=%s",
-                self.num_blocks,
-                self._logical_num_blocks,
+                "Hybrid SSM registration: region_num_blocks=%s, ratio=%s, "
+                "num_regions=%s, num_descs=%s, mamba_ssm_size=%s, "
+                "block_len_per_layer=%s",
+                set(self.region_num_blocks),
                 self._physical_blocks_per_logical_kv_block,
                 self.num_regions,
                 self.num_descs,
@@ -2130,7 +2108,6 @@ class NixlBaseConnectorWorker:
             agent_metadata=self.nixl_wrapper.get_agent_metadata(),
             device_id=self.device_id,
             kv_caches_base_addr=self.kv_caches_base_addr[self.engine_id][self.tp_rank],
-            num_blocks=self.num_blocks,
             block_lens=self.block_len_per_layer,
             block_strides=self.block_stride_per_layer,
             kv_cache_layout=self.kv_cache_layout
@@ -2244,7 +2221,6 @@ class NixlBaseConnectorWorker:
         assert self._conv_decomp is not None
         conv_offsets = self._conv_decomp.local_conv_offsets
         conv_size, ssm_size = self._mamba_ssm_size
-        num_blocks = self._logical_num_blocks
         physical_per_logical = self._physical_blocks_per_logical_kv_block
         device_id = self.device_id
         strided_descs: list[tuple[int, int, int, int, int]] = []
@@ -2253,6 +2229,7 @@ class NixlBaseConnectorWorker:
         for i in region_indices:
             base_addr = base_addresses[i]
             block_stride = self.block_stride_per_layer[i] * physical_per_logical
+            num_blocks = self.region_num_blocks[i] // physical_per_logical
             for off, sz in conv_offsets:
                 strided_descs.append(
                     (base_addr + off, sz, device_id, block_stride, num_blocks)
@@ -2268,6 +2245,7 @@ class NixlBaseConnectorWorker:
                 self.block_stride_per_layer[region_index] * physical_per_logical
             )
             base_addr = base_addresses[region_index]
+            num_blocks = self.region_num_blocks[region_index] // physical_per_logical
             strided_descs.append(
                 (base_addr, block_len, device_id, block_stride, num_blocks)
             )
@@ -2302,7 +2280,10 @@ class NixlBaseConnectorWorker:
             ssm_read_size = nixl_agent_meta.ssm_sizes[1]
 
         remote_physical_per_logical = transfer_info.remote_physical_blocks_per_logical
-        num_blocks = nixl_agent_meta.num_blocks // remote_physical_per_logical
+        remote_num_blocks = [
+            count // remote_physical_per_logical
+            for count in nixl_agent_meta.region_num_blocks
+        ]
         device_id = nixl_agent_meta.device_id
 
         strided_descs: list[tuple[int, int, int, int, int]] = []
@@ -2315,6 +2296,7 @@ class NixlBaseConnectorWorker:
             block_stride = (
                 nixl_agent_meta.block_strides[i] * remote_physical_per_logical
             )
+            num_blocks = remote_num_blocks[i]
             for off, sz in conv_offsets:
                 strided_descs.append(
                     (base_addr + off, sz, device_id, block_stride, num_blocks)
@@ -2344,6 +2326,7 @@ class NixlBaseConnectorWorker:
                 nixl_agent_meta.block_strides[ple_region] * remote_physical_per_logical
             )
             addr = nixl_agent_meta.kv_caches_base_addr[ple_region]
+            num_blocks = remote_num_blocks[ple_region]
             strided_descs.append(
                 (addr, remote_block_len, device_id, remote_block_stride, num_blocks)
             )
@@ -2441,9 +2424,7 @@ class NixlBaseConnectorWorker:
         fa_group_idx = next(
             i for i, t in enumerate(self._group_spec_types) if _is_attention_spec(t)
         )
-        region_num_blocks = nixl_agent_meta.region_num_blocks or [
-            nixl_agent_meta.num_blocks
-        ] * len(nixl_agent_meta.kv_caches_base_addr)
+        region_num_blocks = nixl_agent_meta.region_num_blocks
         device_id = nixl_agent_meta.device_id
         block_strides = nixl_agent_meta.block_strides
         strided_descs: list[tuple[int, int, int, int, int]] = []
@@ -2611,11 +2592,9 @@ class NixlBaseConnectorWorker:
         )
         meta.block_size //= split
         meta.physical_blocks_per_logical_kv_block *= split
-        meta.num_blocks *= split
+        meta.region_num_blocks = [n * split for n in meta.region_num_blocks]
         meta.block_lens = [block_len // split for block_len in meta.block_lens]
         meta.block_strides = list(meta.block_lens)
-        if meta.region_num_blocks is not None:
-            meta.region_num_blocks = [n * split for n in meta.region_num_blocks]
 
     def add_remote_agent(
         self,
@@ -2764,8 +2743,6 @@ class NixlBaseConnectorWorker:
         # local mapped:| 0| 1| 2| 3| 4| 5| 6| 7| 8| 9|10|11|12|13|14|15|
         block_size_ratio = transfer_topo.block_size_ratio(nixl_agent_meta.block_size)
 
-        self.dst_num_blocks.setdefault(engine_id, nixl_agent_meta.num_blocks)
-
         # Keep track of remote agent kv caches base addresses.
         self.kv_caches_base_addr[engine_id][remote_tp_rank] = (
             nixl_agent_meta.kv_caches_base_addr
@@ -2907,8 +2884,7 @@ class NixlBaseConnectorWorker:
                     if name in self._regions_by_layer
                 }
             ),
-            region_num_blocks=nixl_agent_meta.region_num_blocks
-            or [nixl_agent_meta.num_blocks] * num_regions,
+            region_num_blocks=nixl_agent_meta.region_num_blocks,
             region_group_ids=nixl_agent_meta.region_group_ids
             or (
                 self.region_group_ids
@@ -3264,12 +3240,9 @@ class NixlBaseConnectorWorker:
                         f"{remote_heads} // local_heads {local_heads}."
                     )
 
-        # TP workers that handhshake with same remote have same #blocks.
-        assert self.dst_num_blocks[remote_engine_id] == nixl_agent_meta.num_blocks
         assert len(nixl_agent_meta.kv_caches_base_addr) == len(local_regions)
         num_remote_regions = len(nixl_agent_meta.kv_caches_base_addr)
-        if nixl_agent_meta.region_num_blocks is not None:
-            assert len(nixl_agent_meta.region_num_blocks) == num_remote_regions
+        assert len(nixl_agent_meta.region_num_blocks) == num_remote_regions
         assert len(nixl_agent_meta.block_strides) == num_remote_regions
         assert all(
             stride >= block_len
@@ -3330,19 +3303,17 @@ class NixlBaseConnectorWorker:
                         req_id,
                         ",".join(map(str, meta.local_physical_block_ids)),
                     )
-                # blocking
-                block_ids = [
-                    block_id
-                    for group in meta.local_physical_block_ids
-                    for block_id in group
-                ]
-                self.copy_blocks(
-                    self.device_kv_caches,
-                    self.host_xfer_buffers,
-                    block_ids,
-                    block_ids,
-                    "d2h",
-                )
+                # Each group's blocks index only its own layers' caches.
+                for group, block_ids in zip(
+                    self.kv_cache_config.transfer_groups, meta.local_physical_block_ids
+                ):
+                    self.copy_blocks(
+                        {n: self.device_kv_caches[n] for n in group.layer_names},
+                        {n: self.host_xfer_buffers[n] for n in group.layer_names},
+                        block_ids,
+                        block_ids,
+                        "d2h",
+                    )
 
     def post_process_device_kv_on_receive(
         self,
@@ -4493,7 +4464,6 @@ class NixlBaseConnectorWorker:
         self._invalid_remote_engines.discard(engine_id)
 
         self.kv_caches_base_addr.pop(engine_id, None)
-        self.dst_num_blocks.pop(engine_id, None)
         self.tp_mappings.pop(engine_id, None)
         self.draft_tp_mappings.pop(engine_id, None)
         if self.transfer_topo is not None:

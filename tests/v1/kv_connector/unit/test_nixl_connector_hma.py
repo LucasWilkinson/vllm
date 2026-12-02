@@ -114,7 +114,6 @@ def region_pull_worker():
     worker._mixed_mem_types = True
     worker.src_xfer_handles_by_block_size = {64: 1}
     worker._dram_src_handles_by_block_size = {64: 2}
-    worker.dst_num_blocks = {"P": 100, "D": 100}
     worker.region_num_blocks = [100, 100]
     worker._remote_agents = {"P": {(0, 0): "P-rank0"}}
     worker._engine_by_address = {("localhost", 1): "P"}
@@ -1319,7 +1318,6 @@ def test_shared_nixl_region_reads_once_per_paired_group():
 
     result = worker._compute_desc_ids(
         block_ids=([1], [2], [3]),
-        dst_num_blocks=10,
         block_size_ratio=None,
         physical_blocks_per_logical=1,
         region_num_blocks=[10, 10, 10],
@@ -1362,7 +1360,7 @@ def test_get_block_descs_ids_hybrid_ssm():
     ssm_blocks = [1, 2]
     result = worker._compute_desc_ids(
         block_ids=(fa_blocks, ssm_blocks),
-        dst_num_blocks=100,
+        region_num_blocks=[100, 100],
         block_size_ratio=None,
         physical_blocks_per_logical=1,
         # FA group in both regions, SSM group in SSM region 0.
@@ -1386,7 +1384,7 @@ def test_get_block_descs_ids_selects_attention_regions_by_group():
     )
     result = worker._compute_desc_ids(
         block_ids=([1, 2], [7]),
-        dst_num_blocks=10,
+        region_num_blocks=[10, 10, 10],
         block_size_ratio=None,
         physical_blocks_per_logical=1,
         pairs=([0, 1, 2], [0, 0, 1]),
@@ -1396,7 +1394,7 @@ def test_get_block_descs_ids_selects_attention_regions_by_group():
 
     remapped = worker._compute_desc_ids(
         block_ids=([1, 2], [7]),
-        dst_num_blocks=10,
+        region_num_blocks=[10, 10, 10],
         block_size_ratio=None,
         physical_blocks_per_logical=1,
         pairs=([0, 1, 2], [1, 1, 0]),
@@ -1417,7 +1415,6 @@ def test_get_block_descs_ids_uses_per_region_pool_capacity():
     )
     result = worker._compute_desc_ids(
         block_ids=([4], [8]),
-        dst_num_blocks=10,
         block_size_ratio=None,
         physical_blocks_per_logical=1,
         region_num_blocks=[5, 10],
@@ -1448,7 +1445,7 @@ def test_get_block_descs_ids_kernel_block_mismatch():
     ssm_blocks = [1, 2]
     result = worker._compute_desc_ids(
         block_ids=(fa_blocks, ssm_blocks),
-        dst_num_blocks=num_blocks,
+        region_num_blocks=[num_blocks, num_blocks],
         block_size_ratio=None,
         physical_blocks_per_logical=ratio,
         # FA group in both regions, SSM group in SSM region 0.
@@ -1479,7 +1476,7 @@ def test_get_block_descs_ids_hetero_block_size_hybrid():
     ssm_blocks = [1]
     result = worker._compute_desc_ids(
         block_ids=(fa_sub_blocks, ssm_blocks),
-        dst_num_blocks=100,
+        region_num_blocks=[100, 100],
         block_size_ratio=ratio,
         physical_blocks_per_logical=1,
         # FA group in both regions, SSM group in SSM region 0.
@@ -1702,7 +1699,7 @@ def test_failed_load_rezeroes_unwritten_skipped_blocks():
 
     # Attention blocks covering tokens >= 48 are re-recorded for zeroing
     # and flow into the next step's zero list; Mamba blocks are not.
-    assert scheduler._get_new_block_ids_to_zero() == [13, 14, 15]
+    assert scheduler._get_new_block_ids_to_zero() == ([13, 14, 15], [])
 
 
 # ── Mamba N-1 prefill tests ──────────────────────────────────────────────
@@ -2349,7 +2346,6 @@ def test_nixl_keeps_device_block_count_with_hisparse_host_pool(kernel_block_size
         worker.nixl_wrapper.get_agent_metadata.return_value = b"metadata"
         worker.register_kv_caches({"mla.host": host_cache, "mla.device": device_cache})
 
-    assert worker.num_blocks == gpu_num_blocks * physical_per_logical
     assert dict(zip(worker.region_group_ids, worker.region_num_blocks)) == {
         0: host_num_blocks * physical_per_logical,
         1: gpu_num_blocks * physical_per_logical,
@@ -2420,13 +2416,9 @@ def test_register_kv_caches_hybrid_mla_dual_purpose_regions():
         worker.use_mla = True  # opt-125m test config is not MLA; force the flag
         worker.nixl_wrapper.get_agent_metadata.return_value = b"fake-agent-metadata"
 
-        kernel_page = unified_page // 3
-        block_stride = 2 * kernel_page
-        backing = torch.zeros(12, block_stride, dtype=torch.uint8)
-        tensors = [
-            backing[:, :kernel_page],
-            backing[:, kernel_page:],
-        ]
+        # Layer-outermost, as planned: each layer's 12 kernel blocks abut.
+        block_stride = unified_page // 3
+        tensors = list(torch.zeros(2, 12, block_stride, dtype=torch.uint8))
         # KDA layer first per tensor: exercises the dual-purpose flag merge.
         worker.register_kv_caches(
             {
@@ -2441,7 +2433,7 @@ def test_register_kv_caches_hybrid_mla_dual_purpose_regions():
 
     # 12-token logical blocks over the 4-token MLA kernel block.
     assert worker._physical_blocks_per_logical_kv_block == 3
-    assert worker.block_size == 4 and worker.num_blocks == 12
+    assert worker.block_size == 4 and worker.region_num_blocks == [12, 12]
     assert worker.region_group_ids == [bw._SHARED_REGION_GROUP_ID] * 2
     assert worker.block_stride_per_layer == [block_stride, block_stride]
     # Both shared tensors are dual-purpose: their FA view is MLA even though
@@ -2576,8 +2568,12 @@ def _make_host_buffer_worker(copy_op):
         [[1, 2], []],
     ],
 )
-def test_sync_recved_kv_copies_each_group_own_layers(group_block_ids):
-    from vllm.distributed.kv_transfer.kv_connector.v1.nixl.metadata import ReqMeta
+@pytest.mark.parametrize("direction", ["h2d", "d2h"])
+def test_host_buffer_copies_each_group_own_layers(group_block_ids, direction):
+    from vllm.distributed.kv_transfer.kv_connector.v1.nixl.metadata import (
+        NixlConnectorMetadata,
+        ReqMeta,
+    )
 
     calls = []
     worker = _make_host_buffer_worker(
@@ -2598,8 +2594,15 @@ def test_sync_recved_kv_copies_each_group_own_layers(group_block_ids):
         local_physical_block_ids=group_block_ids,
         tp_size=1,
     )
-    worker.sync_recved_kv_to_device("req", meta)
+    if direction == "h2d":
+        worker.sync_recved_kv_to_device("req", meta)
+    else:
+        worker._physical_blocks_per_logical_kv_block = 1
+        metadata = NixlConnectorMetadata()
+        metadata.reqs_to_save["req"] = meta
+        worker.save_kv_to_host(metadata)
 
     assert calls == [
-        ([name], [name], ids, ids, "h2d") for name, ids in zip(names, group_block_ids)
+        ([name], [name], ids, ids, direction)
+        for name, ids in zip(names, group_block_ids)
     ]
