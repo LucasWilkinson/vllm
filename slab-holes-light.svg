@@ -1,0 +1,79 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 306" width="880" height="306" role="img" aria-label="A slab 3.4 blocks wide cut two ways. With the stride equal to the block bytes, the ids that cross a slab end are not allocated and the slabs hold 3, 2 and 3 blocks. With the stride equal to a third of the slab, every slab holds 3 blocks, each followed by padding." font-family="-apple-system,BlinkMacSystemFont,'Segoe UI','Noto Sans',Helvetica,Arial,sans-serif">
+<defs><pattern id="hatch" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><line x1="0" y1="0" x2="0" y2="6" stroke="#afb8c1" stroke-width="1.6"/></pattern></defs>
+<text x="268.33" y="20.00" font-size="12.5" text-anchor="middle" fill="#1f2328" font-weight="600">slab 1</text>
+<text x="505.00" y="20.00" font-size="12.5" text-anchor="middle" fill="#1f2328" font-weight="600">slab 2</text>
+<text x="741.67" y="20.00" font-size="12.5" text-anchor="middle" fill="#1f2328" font-weight="600">slab 3</text>
+<text x="20" y="54" font-size="11.5" font-weight="700" letter-spacing="0.07em" text-anchor="start" fill="#1f2328">HOLES</text>
+<text x="20.00" y="72.00" font-size="12" text-anchor="start" fill="#59636e" font-weight="400">stride = block bytes</text>
+<text x="20.00" y="90.00" font-size="12" text-anchor="start" fill="#59636e" font-weight="400">8 blocks</text>
+<rect x="151.50" y="36.00" width="66.61" height="44.00" rx="2" fill="#ddf4ff" stroke="#0969da" stroke-width="1.2"/>
+<text x="184.80" y="62.00" font-size="11.5" text-anchor="middle" fill="#1f2328" font-weight="400" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace">0</text>
+<rect x="221.11" y="36.00" width="66.61" height="44.00" rx="2" fill="#ddf4ff" stroke="#0969da" stroke-width="1.2"/>
+<text x="254.41" y="62.00" font-size="11.5" text-anchor="middle" fill="#1f2328" font-weight="400" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace">1</text>
+<rect x="290.72" y="36.00" width="66.61" height="44.00" rx="2" fill="#ddf4ff" stroke="#0969da" stroke-width="1.2"/>
+<text x="324.02" y="62.00" font-size="11.5" text-anchor="middle" fill="#1f2328" font-weight="400" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace">2</text>
+<rect x="360.32" y="36.00" width="66.61" height="44.00" rx="2" fill="url(#hatch)" stroke="#afb8c1" stroke-width="1.2"/>
+<text x="407.55" y="62.00" font-size="11.5" text-anchor="middle" fill="#59636e" font-weight="400" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace">3</text>
+<rect x="429.93" y="36.00" width="66.61" height="44.00" rx="2" fill="#ddf4ff" stroke="#0969da" stroke-width="1.2"/>
+<text x="463.24" y="62.00" font-size="11.5" text-anchor="middle" fill="#1f2328" font-weight="400" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace">4</text>
+<rect x="499.54" y="36.00" width="66.61" height="44.00" rx="2" fill="#ddf4ff" stroke="#0969da" stroke-width="1.2"/>
+<text x="532.84" y="62.00" font-size="11.5" text-anchor="middle" fill="#1f2328" font-weight="400" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace">5</text>
+<rect x="569.15" y="36.00" width="66.61" height="44.00" rx="2" fill="url(#hatch)" stroke="#afb8c1" stroke-width="1.2"/>
+<text x="595.49" y="62.00" font-size="11.5" text-anchor="middle" fill="#59636e" font-weight="400" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace">6</text>
+<rect x="638.75" y="36.00" width="66.61" height="44.00" rx="2" fill="#ddf4ff" stroke="#0969da" stroke-width="1.2"/>
+<text x="672.06" y="62.00" font-size="11.5" text-anchor="middle" fill="#1f2328" font-weight="400" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace">7</text>
+<rect x="708.36" y="36.00" width="66.61" height="44.00" rx="2" fill="#ddf4ff" stroke="#0969da" stroke-width="1.2"/>
+<text x="741.67" y="62.00" font-size="11.5" text-anchor="middle" fill="#1f2328" font-weight="400" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace">8</text>
+<rect x="777.97" y="36.00" width="66.61" height="44.00" rx="2" fill="#ddf4ff" stroke="#0969da" stroke-width="1.2"/>
+<text x="811.27" y="62.00" font-size="11.5" text-anchor="middle" fill="#1f2328" font-weight="400" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace">9</text>
+<rect x="847.58" y="36.00" width="10.92" height="44.00" rx="2" fill="url(#hatch)" stroke="#afb8c1" stroke-width="1.2"/>
+<rect x="150.00" y="30" width="236.67" height="56" rx="4" fill="none" stroke="#1f2328" stroke-width="1.7"/>
+<text x="268.33" y="104.00" font-size="12" text-anchor="middle" fill="#59636e" font-weight="400">holds 3</text>
+<rect x="386.67" y="30" width="236.67" height="56" rx="4" fill="none" stroke="#1f2328" stroke-width="1.7"/>
+<text x="505.00" y="104.00" font-size="12" text-anchor="middle" fill="#59636e" font-weight="400">holds 2</text>
+<rect x="623.33" y="30" width="236.67" height="56" rx="4" fill="none" stroke="#1f2328" stroke-width="1.7"/>
+<text x="741.67" y="104.00" font-size="12" text-anchor="middle" fill="#59636e" font-weight="400">holds 3</text>
+<line x1="20" y1="122" x2="860" y2="122" stroke="#d1d9e0" stroke-width="1"/>
+<text x="20" y="164" font-size="11.5" font-weight="700" letter-spacing="0.07em" text-anchor="start" fill="#1f2328">PADDED STRIDE</text>
+<text x="20.00" y="182.00" font-size="12" text-anchor="start" fill="#59636e" font-weight="400">stride = slab ÷ 3</text>
+<text x="20.00" y="200.00" font-size="12" text-anchor="start" fill="#59636e" font-weight="400">9 blocks</text>
+<rect x="151.50" y="146.00" width="66.61" height="44.00" rx="2" fill="#ddf4ff" stroke="#0969da" stroke-width="1.2"/>
+<text x="184.80" y="172.00" font-size="11.5" text-anchor="middle" fill="#1f2328" font-weight="400" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace">0</text>
+<rect x="219.61" y="146.00" width="7.78" height="44.00" rx="1" fill="url(#hatch)" stroke="#afb8c1" stroke-width="1.2"/>
+<rect x="230.39" y="146.00" width="66.61" height="44.00" rx="2" fill="#ddf4ff" stroke="#0969da" stroke-width="1.2"/>
+<text x="263.69" y="172.00" font-size="11.5" text-anchor="middle" fill="#1f2328" font-weight="400" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace">1</text>
+<rect x="298.50" y="146.00" width="7.78" height="44.00" rx="1" fill="url(#hatch)" stroke="#afb8c1" stroke-width="1.2"/>
+<rect x="309.28" y="146.00" width="66.61" height="44.00" rx="2" fill="#ddf4ff" stroke="#0969da" stroke-width="1.2"/>
+<text x="342.58" y="172.00" font-size="11.5" text-anchor="middle" fill="#1f2328" font-weight="400" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace">2</text>
+<rect x="377.39" y="146.00" width="7.78" height="44.00" rx="1" fill="url(#hatch)" stroke="#afb8c1" stroke-width="1.2"/>
+<rect x="388.17" y="146.00" width="66.61" height="44.00" rx="2" fill="#ddf4ff" stroke="#0969da" stroke-width="1.2"/>
+<text x="421.47" y="172.00" font-size="11.5" text-anchor="middle" fill="#1f2328" font-weight="400" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace">3</text>
+<rect x="456.27" y="146.00" width="7.78" height="44.00" rx="1" fill="url(#hatch)" stroke="#afb8c1" stroke-width="1.2"/>
+<rect x="467.06" y="146.00" width="66.61" height="44.00" rx="2" fill="#ddf4ff" stroke="#0969da" stroke-width="1.2"/>
+<text x="500.36" y="172.00" font-size="11.5" text-anchor="middle" fill="#1f2328" font-weight="400" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace">4</text>
+<rect x="535.16" y="146.00" width="7.78" height="44.00" rx="1" fill="url(#hatch)" stroke="#afb8c1" stroke-width="1.2"/>
+<rect x="545.94" y="146.00" width="66.61" height="44.00" rx="2" fill="#ddf4ff" stroke="#0969da" stroke-width="1.2"/>
+<text x="579.25" y="172.00" font-size="11.5" text-anchor="middle" fill="#1f2328" font-weight="400" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace">5</text>
+<rect x="614.05" y="146.00" width="7.78" height="44.00" rx="1" fill="url(#hatch)" stroke="#afb8c1" stroke-width="1.2"/>
+<rect x="624.83" y="146.00" width="66.61" height="44.00" rx="2" fill="#ddf4ff" stroke="#0969da" stroke-width="1.2"/>
+<text x="658.14" y="172.00" font-size="11.5" text-anchor="middle" fill="#1f2328" font-weight="400" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace">6</text>
+<rect x="692.94" y="146.00" width="7.78" height="44.00" rx="1" fill="url(#hatch)" stroke="#afb8c1" stroke-width="1.2"/>
+<rect x="703.72" y="146.00" width="66.61" height="44.00" rx="2" fill="#ddf4ff" stroke="#0969da" stroke-width="1.2"/>
+<text x="737.03" y="172.00" font-size="11.5" text-anchor="middle" fill="#1f2328" font-weight="400" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace">7</text>
+<rect x="771.83" y="146.00" width="7.78" height="44.00" rx="1" fill="url(#hatch)" stroke="#afb8c1" stroke-width="1.2"/>
+<rect x="782.61" y="146.00" width="66.61" height="44.00" rx="2" fill="#ddf4ff" stroke="#0969da" stroke-width="1.2"/>
+<text x="815.92" y="172.00" font-size="11.5" text-anchor="middle" fill="#1f2328" font-weight="400" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace">8</text>
+<rect x="850.72" y="146.00" width="7.78" height="44.00" rx="1" fill="url(#hatch)" stroke="#afb8c1" stroke-width="1.2"/>
+<rect x="150.00" y="140" width="236.67" height="56" rx="4" fill="none" stroke="#1f2328" stroke-width="1.7"/>
+<text x="268.33" y="214.00" font-size="12" text-anchor="middle" fill="#59636e" font-weight="400">holds 3</text>
+<rect x="386.67" y="140" width="236.67" height="56" rx="4" fill="none" stroke="#1f2328" stroke-width="1.7"/>
+<text x="505.00" y="214.00" font-size="12" text-anchor="middle" fill="#59636e" font-weight="400">holds 3</text>
+<rect x="623.33" y="140" width="236.67" height="56" rx="4" fill="none" stroke="#1f2328" stroke-width="1.7"/>
+<text x="741.67" y="214.00" font-size="12" text-anchor="middle" fill="#59636e" font-weight="400">holds 3</text>
+<text x="150.00" y="244.00" font-size="12.5" text-anchor="start" fill="#1f2328" font-weight="400">A slab is 3.4 blocks wide here. With holes, the id that crosses a slab end is not allocated, and admission counts 2 per slab.</text>
+<text x="150.00" y="264.00" font-size="12.5" text-anchor="start" fill="#59636e" font-weight="400">With a padded stride every slab holds 3 blocks; the remaining 0.4 of a block is padding after each block.</text>
+<text x="784.40" y="294.50" font-size="12" text-anchor="start" fill="#59636e" font-weight="400">unused bytes</text>
+<rect x="765.40" y="284.00" width="13.00" height="13.00" rx="3" fill="url(#hatch)" stroke="#afb8c1" stroke-width="1.2"/>
+<text x="713.90" y="294.50" font-size="12" text-anchor="start" fill="#59636e" font-weight="400">block</text>
+<rect x="694.90" y="284.00" width="13.00" height="13.00" rx="3" fill="#ddf4ff" stroke="#0969da" stroke-width="1.2"/>
+</svg>
