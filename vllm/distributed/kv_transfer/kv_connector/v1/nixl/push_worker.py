@@ -98,8 +98,8 @@ class NixlPushConnectorWorker(NixlBaseConnectorWorker):
     ):
         super().__init__(vllm_config, engine_id, kv_cache_config)
 
-        # Heartbeat handshakes to a PP-sharded producer must be notif-only,
-        # like the PUSH_REG path.
+        # Heartbeat handshakes must be notif-only, like the PUSH_REG path: only
+        # it counts the ranks that push here.
         self._hb_handshake_notif_only = True
 
         # Push-specific state.

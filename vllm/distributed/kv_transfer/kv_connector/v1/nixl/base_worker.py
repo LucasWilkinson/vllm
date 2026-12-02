@@ -852,7 +852,7 @@ class NixlBaseConnectorWorker:
                     "NixlPushConnector consumer (decode) does not support "
                     "pipeline_parallel_size > 1."
                 )
-        # Keep heartbeat handshakes to a PP-sharded producer notif-only.
+        # Keep heartbeat handshakes notif-only.
         self._hb_handshake_notif_only = False
 
         # Local desc lists, keyed by the byte ranges they hold so stages
@@ -1838,6 +1838,9 @@ class NixlBaseConnectorWorker:
             for (rank, group, (ratio, split), _), ranges in moved.items()
             for _, _, n, ours, theirs in coalesce_byte_ranges(ranges)
         ]
+        if not xfers:
+            # e.g. a replica of KV that other ranks push: nothing to prepare.
+            return
 
         local_ranges = tuple(local_range for _, _, local_range, _ in xfers)
         if local_ranges not in self._local_desc_lists:
@@ -2211,18 +2214,20 @@ class NixlBaseConnectorWorker:
         assert self.copy_blocks is not None
 
         local_block_ids = meta.local_physical_block_ids
-        # Every KV cache group allocates from the same BlockPool, so block ids
-        # are unique across groups and the per-group copies can be issued as one.
-        block_ids = [block_id for group in local_block_ids for block_id in group]
-        # The h2d block copy below is intentionally synchronous.
+        # The h2d block copies below are intentionally synchronous.
         with gpu_sync_allowed():
-            self.copy_blocks(
-                self.host_xfer_buffers,
-                self.device_kv_caches,
-                block_ids,
-                block_ids,
-                "h2d",
-            )
+            # NIXL fills each layer's host buffer only at its own group's
+            # blocks, and layers of different groups share device tensors.
+            for group, block_ids in zip(
+                self.kv_cache_config.transfer_groups, local_block_ids
+            ):
+                self.copy_blocks(
+                    {n: self.host_xfer_buffers[n] for n in group.layer_names},
+                    {n: self.device_kv_caches[n] for n in group.layer_names},
+                    block_ids,
+                    block_ids,
+                    "h2d",
+                )
         if logger.isEnabledFor(logging.DEBUG):
             logger.debug(
                 "synced recved kv of request[%s] to device kv buffer,"
@@ -2775,7 +2780,7 @@ class NixlBaseConnectorWorker:
                     hb_info.tp_size,
                     hb_info.dcp_size,
                     hb_info.pp_size,
-                    self._hb_handshake_notif_only and hb_info.pp_size > 1,
+                    self._hb_handshake_notif_only,
                 )
                 is not None
             ):

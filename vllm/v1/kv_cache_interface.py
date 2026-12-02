@@ -625,11 +625,14 @@ class AttentionSpec(KVCacheSpec):
     def slice_for_tp_transfer(self, cache: torch.Tensor) -> dict[str, torch.Tensor]:
         """`cache` itself: its dim 1, the KV heads, is what TP shards.
 
-        `cache` is this rank's `[B, H, N, C]` (or head-slot) layer view. A
-        cache whose dim 1 is not its KV heads (custom `num_head_slots`) is not
-        cut: its view gets a dim 1 of one.
+        `cache` is this rank's `[B, H, N, C]` (or head-slot) layer view. Head
+        slots grouped by KV head (`kv_head_major_slots`) are cut by KV head.
+        Other custom `num_head_slots` are not cut: their view gets a dim 1 of
+        one.
         """
-        if cache.shape[1] != self.num_kv_heads:
+        if self.kv_head_major_slots:
+            cache = cache.unflatten(1, (self.num_kv_heads, -1))
+        elif cache.shape[1] != self.num_kv_heads:
             cache = cache.unsqueeze(1)
         return {"": cache}
 
