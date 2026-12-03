@@ -127,7 +127,7 @@ def _canonical_handler(cpu_tensor, mapping, gpu_to_cpu):
     refs = [[CanonicalKVCacheRef(tensor_idx=0, page_size_bytes=page, mapping=mapping)]]
     return SingleDirectionOffloadingHandler(
         cpu_tensors=[cpu_tensor],
-        blocks_per_chunk=1,
+        blocks_per_chunk=(1,),
         layer_refs_per_group=refs,
         gpu_to_cpu=gpu_to_cpu,
         canonical_layout=True,

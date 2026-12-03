@@ -38,6 +38,7 @@ class DmaCopyBackend:
         self,
         gpu_caches: dict[str, torch.Tensor],
         cpu_caches: dict[str, torch.Tensor],
+        group_ids: list[int],
         device: torch.device,
         load_stream: torch.cuda.Stream,
         store_stream: torch.cuda.Stream,
@@ -50,12 +51,14 @@ class DmaCopyBackend:
         self._store_params = build_params(
             gpu_caches,
             cpu_caches,
+            group_ids,
             store_stream,
             src_access_order=CU_MEMCPY_SRC_ACCESS_ORDER_STREAM,
         )
         self._load_params = build_params(
             cpu_caches,
             gpu_caches,
+            group_ids,
             load_stream,
             src_access_order=CU_MEMCPY_SRC_ACCESS_ORDER_ANY,
         )
@@ -72,6 +75,7 @@ class DmaCopyBackend:
         self,
         src_blocks: list[int],
         dst_blocks: list[int],
+        group_ids: list[int],
         is_store: bool,
         event_idx: int,
         events_list: list[tuple[int, torch.Event]],
@@ -83,6 +87,7 @@ class DmaCopyBackend:
             (
                 src_blocks,
                 dst_blocks,
+                group_ids,
                 params,
                 is_store,
                 event_idx,
@@ -115,6 +120,7 @@ class DmaCopyBackend:
             (
                 src_blocks,
                 dst_blocks,
+                group_ids,
                 params,
                 is_store,
                 event_idx,
@@ -124,7 +130,7 @@ class DmaCopyBackend:
             stream = store_stream if is_store else load_stream
             if wait_event is not None:
                 stream.wait_event(wait_event)
-            copy_blocks(src_blocks, dst_blocks, params)
+            copy_blocks(src_blocks, dst_blocks, group_ids, params)
             event = torch.Event()
             event.record(stream)
             events_list.append((event_idx, event))
