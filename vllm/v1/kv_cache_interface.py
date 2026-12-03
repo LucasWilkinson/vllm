@@ -197,7 +197,8 @@ class KVCacheSpec:
 
     block_stride_alignment: int | MultipleOf | None = field(default=None, kw_only=True)
     """Required byte alignment between physical blocks, including packed layers.
-    `MultipleOf(n)`: whole pages of up to `n` tokens, when a block holds several."""
+    `MultipleOf(n)`: whole kernel blocks of up to `n` tokens, when a block holds
+    several."""
 
     def __post_init__(self):
         alignment = self.block_stride_alignment
@@ -507,7 +508,7 @@ class MambaSpec(KVCacheSpec):
             prod(shape) * get_dtype_size(dtype)
             for (shape, dtype) in zip(self.shapes, self.dtypes)
         )
-        # Whole elements of every state, each viewed with its dtype across pages.
+        # Whole elements of every state, each viewed with its dtype across blocks.
         return round_up(content_size, math.lcm(*map(get_dtype_size, self.dtypes)))
 
     @property

@@ -2439,7 +2439,7 @@ class NixlBaseConnectorWorker:
         remote block.
 
         Hybrid blocks are sized to cover the TP-sharded SSM page, so P and D
-        differ with TP. Backends that accept any kernel block size keep them
+        differ with TP. Backends that accept any block size keep them
         whole, and non-multiples cannot otherwise be paired.
         """
         if self.block_size % meta.block_size == 0:
@@ -3830,7 +3830,7 @@ class NixlBaseConnectorWorker:
         block_size_ratio: int,
         remote_physical_per_logical: int,
     ) -> tuple[BlockIds, BlockIds, list[range]]:
-        """Pair kernel blocks holding the same tokens across P/D block sizes.
+        """Pair blocks holding the same tokens across P/D block sizes.
 
         Local blocks are split into remote-sized sub-blocks. Each side
         allocates whole logical blocks up to the last of `num_tokens`, while
