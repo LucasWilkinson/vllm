@@ -226,6 +226,9 @@ class DeepseekV32Attention(MLAAttention):
             and self.sequence_parallel_moe
             and parallel_config.pipeline_parallel_size == 1
             and parallel_config.decode_context_parallel_size == 1
+            # SP shards the tokens across the whole TP group.
+            and parallel_config.for_group("attention").prefill_context_parallel_size
+            == parallel_config.tensor_parallel_size
         )
         self.num_query_heads = num_heads if self.use_sp_shardq else num_local_heads
         if indexer is not None:

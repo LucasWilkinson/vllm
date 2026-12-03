@@ -1896,6 +1896,15 @@ def test_parallel_group_sizes_override_model_wide_sizes():
     assert config.for_group(None).decode_context_parallel_size == 1
     assert config.max_dcp_size == 4
 
+    config = _parallel_config(
+        tensor_parallel_size=4, prefill_context_parallel_group_sizes={"attention": 4}
+    )
+    attention = config.for_group("attention")
+    assert attention.tensor_parallel_size == 4
+    assert attention.prefill_context_parallel_size == 4
+    assert config.prefill_context_parallel_size == 1
+    assert config.world_size == 4
+
 
 @pytest.mark.parametrize(
     ("sizes", "error"),
@@ -1917,6 +1926,18 @@ def test_parallel_group_sizes_override_model_wide_sizes():
             "must be the same",
         ),
         ({"decode_context_parallel_group_sizes": {"indexer": 3}}, "divisible"),
+        ({"prefill_context_parallel_group_sizes": {"attention": 3}}, "divisible"),
+        (
+            {"prefill_context_parallel_group_sizes": {"indexer": 4}},
+            "pcp.indexer is not supported",
+        ),
+        (
+            {
+                "prefill_context_parallel_size": 2,
+                "prefill_context_parallel_group_sizes": {"attention": 4},
+            },
+            "cannot be combined",
+        ),
     ],
 )
 def test_parallel_group_sizes_validation(sizes, error):

@@ -264,7 +264,18 @@ class ParallelConfig:
     sharing a shard of a smaller group form its DCP groups."""
     prefill_context_parallel_size: int = Field(default=1, ge=1)
     """Number of ranks that split prefill sequence computation. PCP expands
-    the process world size but does not increase the KV-cache shard count."""
+    the process world size but does not increase the KV-cache shard count.
+    `-pcp.<group> <size>` (alias `-qp.<group>`) sets it for the layers of a
+    parallelism group."""
+    prefill_context_parallel_group_sizes: ParallelGroupSizes = Field(
+        default_factory=dict
+    )
+    """Prefill context parallel size of a parallelism group's layers, set with
+    `-pcp.<group> <size>`. Unlike the model-wide size, it reuses the group's TP
+    ranks: their projections stay sharded by head, and the attention between
+    them splits prefill queries by token across `pcp.<group>` of those ranks,
+    each attending `pcp.<group>` times the heads. Only the `attention` group
+    takes one."""
     data_parallel_size: int = Field(default=1, ge=1)
     """Number of data parallel groups. MoE layers will be sharded according to
     the product of the tensor, prefill-context, and data parallel sizes."""
@@ -792,6 +803,15 @@ class ParallelConfig:
                     f"tp.attention={self.tensor_parallel_group_sizes['attention']}."
                 )
             self.dcp_q_replicate = q_replicate
+        for group, qp in self.prefill_context_parallel_group_sizes.items():
+            if qp == 1:
+                continue
+            if group != "attention":
+                raise ValueError(f"pcp.{group} is not supported.")
+            if pcp > 1:
+                raise ValueError(f"pcp.{group} cannot be combined with pcp_size.")
+            if self.tensor_parallel_group_sizes.get(group, tp) % qp != 0:
+                raise ValueError(f"tp.{group} must be divisible by pcp.{group}={qp}.")
         dcp_sizes = {
             self.decode_context_parallel_size,
             *self.decode_context_parallel_group_sizes.values(),
@@ -818,13 +838,18 @@ class ParallelConfig:
         return self
 
     def for_group(self, group: ParallelGroup | None) -> Self:
-        """This config with the TP and DCP sizes of the layers in parallelism
-        group `group`."""
+        """This config with the TP, PCP and DCP sizes of the layers in
+        parallelism group `group`."""
         if group is None:
             return self
         config = copy.copy(self)
         config.tensor_parallel_size = self.tensor_parallel_group_sizes.get(
             group, self.tensor_parallel_size
+        )
+        config.prefill_context_parallel_size = (
+            self.prefill_context_parallel_group_sizes.get(
+                group, self.prefill_context_parallel_size
+            )
         )
         config.decode_context_parallel_size = (
             self.decode_context_parallel_group_sizes.get(

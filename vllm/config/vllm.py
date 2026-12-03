@@ -2058,6 +2058,20 @@ class VllmConfig:
                     "and QSA models with indexer_budget."
                 )
 
+        parallel_config = self.parallel_config
+        if (
+            self.attention_config.sparse_mla_shard_q
+            and self.attention_config.hisparse_config is None
+            and self.model_config is not None
+            and hasattr(self.model_config.hf_text_config, "index_topk")
+            and parallel_config.prefill_context_parallel_size == 1
+        ):
+            # Sparse-MLA (DSA) attention splits prefill queries by token across
+            # its TP ranks (ShardQ).
+            parallel_config.prefill_context_parallel_group_sizes.setdefault(
+                "attention", parallel_config.for_group("attention").tensor_parallel_size
+            )
+
         self._normalize_piecewise_cudagraph_mode(
             breakable_cudagraph_enabled=breakable_cudagraph_enabled
         )

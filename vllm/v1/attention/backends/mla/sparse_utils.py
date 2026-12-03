@@ -389,7 +389,11 @@ class ConvertReqIndexToGlobalIndexKernel(
             NUM_TOPK_TOKENS=num_topk_tokens,
             max_num_blocks_per_req=max_num_blocks_per_req,
         )
-        if dcp_size > 1 and vllm_config.attention_config.sparse_mla_shard_q:
+        parallel_config = vllm_config.parallel_config
+        if (
+            dcp_size > 1
+            and parallel_config.for_group("attention").prefill_context_parallel_size > 1
+        ):
             from vllm.v1.attention.ops.dcp_shardq import PAGE_TOKENS, TABLE_PAGES_ALIGN
 
             # DCP ShardQ steps remap onto the gathered context's pages, without

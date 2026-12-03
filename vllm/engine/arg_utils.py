@@ -538,6 +538,9 @@ class EngineArgs:
         ParallelConfig, "tensor_parallel_group_sizes"
     )
     prefill_context_parallel_size: int = ParallelConfig.prefill_context_parallel_size
+    prefill_context_parallel_group_sizes: ParallelGroupSizes = get_field(
+        ParallelConfig, "prefill_context_parallel_group_sizes"
+    )
     decode_context_parallel_size: int = ParallelConfig.decode_context_parallel_size
     decode_context_parallel_group_sizes: ParallelGroupSizes = get_field(
         ParallelConfig, "decode_context_parallel_group_sizes"
@@ -1233,7 +1236,9 @@ class EngineArgs:
         )
         group_sizes_kwargs = dict(action=_SizeOrGroupSizes, type=parse_type(json.loads))
         parser.set_defaults(
-            tensor_parallel_group_sizes={}, decode_context_parallel_group_sizes={}
+            tensor_parallel_group_sizes={},
+            prefill_context_parallel_group_sizes={},
+            decode_context_parallel_group_sizes={},
         )
         parallel_group.add_argument(
             "--tensor-parallel-size",
@@ -1243,6 +1248,7 @@ class EngineArgs:
         parallel_group.add_argument(
             "--decode-context-parallel-size",
             "-dcp",
+            "-kvp",
             **(parallel_kwargs["decode_context_parallel_size"] | group_sizes_kwargs),
         )
         parallel_group.add_argument(
@@ -1267,7 +1273,8 @@ class EngineArgs:
         parallel_group.add_argument(
             "--prefill-context-parallel-size",
             "-pcp",
-            **parallel_kwargs["prefill_context_parallel_size"],
+            "-qp",
+            **(parallel_kwargs["prefill_context_parallel_size"] | group_sizes_kwargs),
         )
         parallel_group.add_argument(
             "--data-parallel-size", "-dp", **parallel_kwargs["data_parallel_size"]
@@ -2632,6 +2639,9 @@ class EngineArgs:
             tensor_parallel_size=self.tensor_parallel_size,
             tensor_parallel_group_sizes=self.tensor_parallel_group_sizes,
             prefill_context_parallel_size=self.prefill_context_parallel_size,
+            prefill_context_parallel_group_sizes=(
+                self.prefill_context_parallel_group_sizes
+            ),
             data_parallel_size=self.data_parallel_size,
             data_parallel_rank=self.data_parallel_rank or 0,
             data_parallel_external_lb=data_parallel_external_lb,
