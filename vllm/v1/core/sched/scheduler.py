@@ -620,7 +620,7 @@ class Scheduler(SchedulerInterface):
         if start >= prefill_end:
             return num_new_tokens
 
-        block_size = self.kv_cache_manager.prefill_chunk_alignment
+        block_size = self.cache_config.block_size
         ckpt_block_size = (
             self.hash_block_size if self.mamba_partial_cache_hit else self.block_size
         )
