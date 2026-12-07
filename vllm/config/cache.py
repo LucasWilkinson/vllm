@@ -316,7 +316,10 @@ class CacheConfig:
     - "shared": those of the slab of the requester's last block, then of any
     held slab, fullest first, then new slabs.
     - "prefer-exclusive": as "exclusive", then other open slabs, fullest first,
-    once the request's budget for fresh slabs runs out."""
+    once the request's budget for fresh slabs runs out.
+
+    In every mode, free blocks of held slabs that still cache a prefix come
+    only after new slabs."""
     enable_mamba_shared_prefix_checkpoint: bool = False
     """Also register a Mamba checkpoint at the shared-prefix junction --
     where a sibling request was observed to resume -- instead of only at the
