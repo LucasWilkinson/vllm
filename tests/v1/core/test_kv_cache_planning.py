@@ -2544,7 +2544,8 @@ def test_shrink_kv_cache_configs_leaves_host_resident_tensors():
 
 @pytest.mark.parametrize("compressed_key_size", [128, 4])
 @pytest.mark.parametrize("replicated", [True, False])
-def test_ple_state_shares_a_gdn_group(compressed_key_size, replicated):
+@pytest.mark.parametrize("conv_shape", [(3, 96), (4, 512)])
+def test_ple_state_shares_a_gdn_group(compressed_key_size, replicated, conv_shape):
     vllm_config = VllmConfig()
     vllm_config.cache_config.kv_cache_layout = "BLHNC"
     block_size = 16
@@ -2560,7 +2561,7 @@ def test_ple_state_shares_a_gdn_group(compressed_key_size, replicated):
     page = attn.page_size_bytes
     gdn = MambaSpec(
         block_size=block_size,
-        shapes=((3, 96), (4, 16, 16)),
+        shapes=(conv_shape, (4, 16, 16)),
         dtypes=(torch.bfloat16, torch.float32),
         page_size_padded=page,
     )
@@ -2594,7 +2595,11 @@ def test_ple_state_shares_a_gdn_group(compressed_key_size, replicated):
         groups, KVCacheLayout.BLHNC
     ) - _get_kv_cache_bytes_per_block(baseline, KVCacheLayout.BLHNC)
     assert 0 <= widened <= ple.real_page_size_bytes
-    assert (widened == 0) == (compressed_key_size == 128)
+    assert ple_group.page_size_bytes == (
+        12 * gdn.real_page_size_bytes + ple.real_page_size_bytes
+    )
+    room = 12 * (page + compressed_key.page_size_bytes - gdn.real_page_size_bytes)
+    assert widened == max(0, ple.real_page_size_bytes - room)
 
 
 @pytest.mark.parametrize(("layout", "mode"), [("BLHNC", "none"), ("LBHNC", "align")])

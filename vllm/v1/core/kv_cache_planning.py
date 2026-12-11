@@ -867,32 +867,18 @@ def _get_packed_kv_cache_groups(
 
     bucketed = []
     for bucket in _bucket_layers(layer_configs):
-        # A one-off state (e.g. PLE among GDN layers) is outside the
-        # repeating pattern. Pack it into the last, shortest group below.
-        extra: dict[str, KVCacheSpec] = {}
-        states = {
-            name: lc.spec
-            for name, lc in bucket.items()
-            if isinstance(lc.spec, MambaSpec)
-        }
-        if len(states) > 2:
-            shapes = Counter(state.shapes for state in states.values())
-            common, count = shapes.most_common(1)[0]
-            if count == len(states) - 1:
-                name = next(n for n, s in states.items() if s.shapes != common)
-                if states[name].page_size_padded is not None:
-                    extra[name] = replace(states[name], page_size_padded=None)
-                    del bucket[name]
-
         bucket_group = KVCacheGroup.from_layers(bucket)
         page_size_layers: dict[int, list[str]] = defaultdict(list)
-        for layer_name, layer_config in bucket.items():
-            page_size_layers[layer_config.spec.page_size_bytes].append(layer_name)
+        for name, page in bucket_group.kv_cache_specs.items():
+            page_size_layers[page.page_size_bytes].append(name)
+            # Split on the common page layout, then pack the state payloads.
+            if len(bucket) > 1 and isinstance(page, MambaSpec):
+                bucket_group.kv_cache_specs[name] = replace(page, page_size_padded=None)
         # Only 1:1 patterns (one layer of each page size per repeat) are
         # supported; counts sharing a gcd > 1 (e.g. 2:1) could in principle
         # repeat too, but such buckets are emitted whole instead.
         balanced = len(set(map(len, page_size_layers.values()))) == 1
-        bucketed.append((bucket_group, page_size_layers, balanced, extra))
+        bucketed.append((bucket_group, page_size_layers, balanced))
 
     def max_layers_per_page_size(group: KVCacheGroup) -> int:
         """Repeats of the layer pattern, for a balanced bucket."""
@@ -905,7 +891,7 @@ def _get_packed_kv_cache_groups(
     min_repeats_per_group = max(
         (
             max_layers_per_page_size(spec)
-            for spec, page_size_layers, balanced, _ in bucketed
+            for spec, page_size_layers, balanced in bucketed
             if balanced and len(page_size_layers) > 1
         ),
         default=0,
@@ -914,7 +900,7 @@ def _get_packed_kv_cache_groups(
         _approximate_gcd(
             [
                 max_layers_per_page_size(spec)
-                for spec, _, balanced, _ in bucketed
+                for spec, _, balanced in bucketed
                 if balanced
             ],
             lower_bound=min_repeats_per_group,
@@ -952,24 +938,23 @@ def _get_packed_kv_cache_groups(
                 if is_state_bucket(spec)
                 else num_groups_for(spec, balanced),
             )
-            for spec, page_size_layers, balanced, _ in bucketed
+            for spec, page_size_layers, balanced in bucketed
         ),
         default=0,
     )
 
     groups = []
-    for spec, page_size_layers, balanced, extra in bucketed:
+    for spec, page_size_layers, balanced in bucketed:
         num_groups = num_groups_for(spec, balanced)
-        # Cap a state group at the states a block already fits rather than let
-        # it widen the block.
+        # Size the split by the repeating pages. Other state sizes share
+        # the same tables and contribute their bytes to the final stride.
         if anchor_bytes and is_state_bucket(spec):
-            state_page = next(iter(spec.kv_cache_specs.values())).page_size_bytes
+            state_page = max(s.page_size_bytes for s in spec.kv_cache_specs.values())
             states_per_block = max(anchor_bytes // state_page, 1)
             num_groups = max(
-                num_groups, cdiv(len(spec.kv_cache_specs), states_per_block)
+                num_groups, cdiv(max_layers_per_page_size(spec), states_per_block)
             )
         if num_groups == 1:
-            spec.kv_cache_specs.update(extra)
             groups.append(spec)
             continue
 
@@ -978,13 +963,8 @@ def _get_packed_kv_cache_groups(
             group_layer_names = [
                 name for repeat in pattern_repeats[i::num_groups] for name in repeat
             ]
-            groups.append(
-                KVCacheGroup.from_layers(
-                    {name: layer_configs[name] for name in group_layer_names}
-                )
-            )
-
-        groups[-1].kv_cache_specs.update(extra)
+            pages = {name: spec.kv_cache_specs[name] for name in group_layer_names}
+            groups.append(replace(spec, kv_cache_specs=pages))
 
     return groups
 
