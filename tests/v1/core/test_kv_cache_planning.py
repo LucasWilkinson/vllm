@@ -2543,7 +2543,8 @@ def test_shrink_kv_cache_configs_leaves_host_resident_tensors():
 
 
 @pytest.mark.parametrize("compressed_key_size", [128, 4])
-def test_ple_state_shares_a_gdn_group(compressed_key_size):
+@pytest.mark.parametrize("replicated", [True, False])
+def test_ple_state_shares_a_gdn_group(compressed_key_size, replicated):
     vllm_config = VllmConfig()
     vllm_config.cache_config.kv_cache_layout = "BLHNC"
     block_size = 16
@@ -2569,7 +2570,7 @@ def test_ple_state_shares_a_gdn_group(compressed_key_size):
         dtypes=(torch.bfloat16,),
         page_size_padded=page,
         mamba_type=MambaAttentionBackendEnum.SHORT_CONV,
-        tp_replicated=True,
+        tp_replicated=replicated,
     )
     # Qwen3.8's pattern: 3 GDN layers per QSA layer (KV and compressed keys),
     # PLE on layer 1. The mixed page sizes pack every block.
@@ -2597,7 +2598,7 @@ def test_ple_state_shares_a_gdn_group(compressed_key_size):
 
 
 @pytest.mark.parametrize(("layout", "mode"), [("BLHNC", "none"), ("LBHNC", "align")])
-def test_replicated_state_keeps_incompatible_table(layout, mode):
+def test_replicated_state_preserves_page_padding(layout, mode):
     config = VllmConfig()
     config.cache_config.kv_cache_layout = layout
     state = MambaSpec(block_size=16, shapes=((16,),), dtypes=(torch.float32,))
@@ -2607,5 +2608,8 @@ def test_replicated_state_keeps_incompatible_table(layout, mode):
         "replicated": mamba_layer(replicated, mamba_cache_mode=mode),
     }
     groups = get_kv_cache_groups(config, specs)
-    assert [g.layer_names for g in groups] == [["sharded"], ["replicated"]]
-    assert groups[1].page_size_bytes == 128
+    if mode == "none":
+        assert [g.layer_names for g in groups] == [["sharded"], ["replicated"]]
+    else:
+        assert [g.layer_names for g in groups] == [["sharded", "replicated"]]
+    assert groups[-1].kv_cache_specs["replicated"].page_size_bytes == 128
