@@ -966,7 +966,41 @@ def _get_packed_kv_cache_groups(
                 )
             )
 
+    _pack_replicated_mamba_state(groups)
     return groups
+
+
+def _pack_replicated_mamba_state(groups: list[KVCacheGroup]) -> None:
+    """Fold a lone replicated state into a compatible sharded state group."""
+    replicated = [
+        (group, name, spec)
+        for group in groups
+        for name, spec in group.kv_cache_specs.items()
+        if isinstance(spec, MambaSpec) and spec.tp_replicated
+    ]
+    if len(replicated) != 1:
+        return
+    group, name, state = replicated[0]
+
+    def compatible(other: KVCacheGroup) -> bool:
+        spec = next(iter(other.kv_cache_specs.values()))
+        return (
+            other is not group
+            and isinstance(spec, MambaSpec)
+            and other.manager_config == group.manager_config
+            and other.block_size == group.block_size
+            and other.dcp_sharded == group.dcp_sharded
+            and spec.state_alignment == state.state_alignment
+        )
+
+    # Choose by layer count even if the block has to grow. Free bytes
+    # can differ between prefill and decode workers with different TP.
+    target = min(
+        filter(compatible, groups), key=lambda g: len(g.kv_cache_specs), default=None
+    )
+    if target is not None:
+        target.kv_cache_specs[name] = replace(state, page_size_padded=None)
+        groups.remove(group)
 
 
 def _warn_if_unannotated_eagle_mamba(
