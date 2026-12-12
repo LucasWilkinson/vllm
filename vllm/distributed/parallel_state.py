@@ -2291,6 +2291,12 @@ def initialize_model_parallel(
             # Adjacent ranks hold the same shard within each DCP group.
             ranks = tp_ranks.reshape(-1, size, tp // size).transpose(1, 2)
             _TP_BY_GROUP[group] = init_group(f"tp.{group}", ranks, size)
+        elif size > tp:
+            # Vocabulary shards span PCP and then DP. Gather tokens at fixed TP rank.
+            _TP_BY_GROUP[group] = init_group(f"tp.{group}", ep_ranks, size)
+            _PCP_BY_GROUP[group] = init_group(
+                f"pcp.{group}", ep_ranks.movedim(-1, 2), size // tp
+            )
     for group, size in parallel_config.prefill_context_parallel_group_sizes.items():
         if size > 1:
             _PCP_BY_GROUP[group] = (
