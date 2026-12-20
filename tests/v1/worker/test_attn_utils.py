@@ -419,9 +419,7 @@ def test_no_attn_metadata_layers_keep_their_layout_without_builders(monkeypatch)
         cache_config=SimpleNamespace(kv_sharing_fast_prefill=False),
         model_config=SimpleNamespace(max_model_len=1024),
         scheduler_config=SimpleNamespace(max_num_seqs=2),
-        parallel_config=SimpleNamespace(
-            use_ubatching=False, decode_context_parallel_size=1, max_dcp_size=1
-        ),
+        parallel_config=SimpleNamespace(use_ubatching=False, max_dcp_size=1),
     )
 
     def init(**kwargs):
@@ -1341,7 +1339,7 @@ class _TableBuilder:
 _VLLM_CONFIG = SimpleNamespace(
     model_config=SimpleNamespace(max_model_len=8192),
     scheduler_config=SimpleNamespace(max_num_seqs=4, max_num_batched_tokens=16),
-    parallel_config=SimpleNamespace(decode_context_parallel_size=1, max_dcp_size=1),
+    parallel_config=SimpleNamespace(max_dcp_size=1),
 )
 
 
