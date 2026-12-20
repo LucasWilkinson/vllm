@@ -135,6 +135,7 @@ def _sparse_builder(pcp_world_size: int, max_num_seqs: int) -> _SparseBuilder:
     )
     vllm_config.compilation_config.static_forward_context["layer"] = SimpleNamespace(  # type: ignore[assignment]
         prefill_backend=None,
+        kv_cache_dtype="auto",
         impl=SimpleNamespace(masked_mha_available=False),
         get_attn_backend=lambda: SimpleNamespace(get_name=lambda: "FLASHMLA_SPARSE"),
         kv_cache_dtype="auto",
