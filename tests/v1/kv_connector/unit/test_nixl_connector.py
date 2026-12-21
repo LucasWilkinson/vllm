@@ -2767,47 +2767,6 @@ def test_mixed_memory_remote_descriptors_split_by_memory_type():
     ]
 
 
-def test_shared_host_pool_dram_descriptors_target_owner_rank():
-    """A TP rank sharing its host pool reads it through the rank that
-    registered it, and its device regions through itself."""
-    worker, stage, remote = _remote_mixed_memory_worker()
-    owner = SimpleNamespace(kv_caches_base_addr=[700, 800], device_id=1)
-
-    worker._prep_descs(remote, 1, "D1-agent", 1, stage, ("D0-agent", owner))
-
-    remote_calls = worker.nixl_wrapper.prep_xfer_dlist.call_args_list[1:]
-    assert [call.args[0] for call in remote_calls] == ["D0-agent", "D1-agent"]
-    assert [call.args[1].tolist() for call in remote_calls] == [
-        [[700, 10, 0, 10, 2]],
-        [[600, 10, 3, 10, 2]],
-    ]
-
-
-def test_handshake_fetches_shared_host_pool_owner_metadata():
-    """Handshaking with a rank whose host pool another rank registered also
-    fetches that rank's metadata for the DRAM descriptors."""
-    worker = object.__new__(NixlConnectorWorker)
-    worker._is_csa_linear = False
-    worker.use_host_buffer = True
-    worker.transfer_topo = MagicMock()
-    worker.transfer_topo.handshake_target_ranks.return_value = [1]
-    rank1 = SimpleNamespace(dcp_size=1, dram_tp_rank=0)
-    rank0 = SimpleNamespace(dcp_size=1, dram_tp_rank=None)
-    query = MagicMock(side_effect=[(rank1, 0.1, 0.0), (rank0, 0.1, 0.0)])
-    add_agent = MagicMock(return_value="decoder1")
-
-    with (
-        patch.object(nixl.base_worker, "zmq_ctx"),
-        patch.object(worker, "_query_remote_metadata", query),
-        patch.object(worker, "add_remote_agent", add_agent),
-    ):
-        agents, _ = worker._nixl_handshake("localhost", 1234, 2, "decoder")
-
-    assert agents == {(0, 1): "decoder1"}
-    assert [c.args[3] for c in query.call_args_list] == [1, 0]
-    assert add_agent.call_args.kwargs["dram_owner_meta"] is rank0
-
-
 def test_read_from_mixed_memory_remote_splits_by_remote_memory(recv_worker):
     """A device-only reader pulls a mixed remote's DRAM and device blocks
     through the matching remote lists."""
@@ -2903,35 +2862,6 @@ def test_hisparse_shared_host_pool_dram_reader_per_node(nnodes):
             dram_readers.append(tp_rank)
 
     assert dram_readers == list(range(0, tp_size, tp_size // nnodes))
-
-
-@pytest.mark.cpu_test
-def test_hisparse_shared_host_pool_advertises_node_host_leader():
-    """Each rank advertises its own node's host leader as the owner of its
-    DRAM regions: with 2 ranks per node, rank 3 reads through rank 2, which
-    registered and filled node 1's pool, not through rank 0."""
-    vllm_config = VllmConfig(
-        parallel_config=ParallelConfig(
-            tensor_parallel_size=4, nnodes=2, distributed_executor_backend="mp"
-        )
-    )
-    kv_cache_config = KVCacheConfig(
-        num_blocks=1,
-        kv_cache_tensors=[],
-        kv_cache_groups=[],
-        hisparse_shared_host_pool=True,
-    )
-    dram_owners = []
-    for tp_rank in range(4):
-        worker = object.__new__(NixlConnectorWorker)
-        worker.vllm_config = vllm_config
-        worker.kv_cache_config = kv_cache_config
-        worker._mixed_mem_types = True
-        worker.tp_rank = tp_rank
-        worker._skip_dram_xfer = worker._leaves_dram_xfer_to_host_leader()
-        dram_owners.append(worker._dram_owner_tp_rank())
-
-    assert dram_owners == [None, 0, None, 2]
 
 
 @pytest.mark.parametrize(

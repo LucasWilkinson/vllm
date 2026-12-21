@@ -475,7 +475,6 @@ class _StubWriterWorker(NixlPushConnectorWorker):
         w.dcp_size = 1
         w.engine_id = "test-decode-engine"
         w._remote_agents = {}
-        w._dram_owner_agents = defaultdict(dict)
         w._failed_remote_engines = set()
         w._disconnected_remote_engines = set()
         w._invalid_remote_engines = set()

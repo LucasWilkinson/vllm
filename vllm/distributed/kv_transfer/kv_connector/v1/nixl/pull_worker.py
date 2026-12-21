@@ -417,17 +417,24 @@ class NixlPullConnectorWorker(NixlBaseConnectorWorker):
                 ):
                     return
 
-        # Remote ranks we handshook with but read nothing from (e.g. replicas of
-        # replicated KV) still need to hear that we have the blocks we need, so
-        # they can update the request state. Every PP stage of a chosen rank
-        # was already read and notified.
+        # Notify unused peers too. When another replica served part of a
+        # peer's KV, defer that peer's notification until all reads finish.
         read_ranks = {
             (stage.pp_rank, rank) for rank in reads for stage in stages.values()
         }
         notif_id = f"{meta.remote.request_id}:{num_consumers}".encode()
         remote_agents = self._remote_agents[meta.remote.engine_id]
         for rank_to_notify, agent in remote_agents.items():
-            if rank_to_notify in read_ranks:
+            notify_ranks = stages[rank_to_notify[0]].notify_ranks
+            if notify_ranks is not None:
+                if rank_to_notify[1] not in notify_ranks:
+                    continue
+                if req_id in self._recving_transfers:
+                    self._pending_recv_notifs.setdefault(req_id, []).append(
+                        (agent, notif_id)
+                    )
+                    continue
+            elif rank_to_notify in read_ranks:
                 continue
             try:
                 self.nixl_wrapper.send_notif(agent, notif_msg=notif_id)
@@ -481,7 +488,11 @@ class NixlPullConnectorWorker(NixlBaseConnectorWorker):
         # remote stage holds layers of: just notify P that we have the blocks
         # we need.
         if not len(local_block_descs_ids):
-            # A full prefix cache hit is indicated with an empty list.
+            # Notify-only recvs must stay unreported (scheduler asserts).
+            if awaiting_kvs:
+                self._recving_transfers.setdefault(request_id, [])
+            if stage.notify_ranks is not None:
+                return True
             try:
                 self.nixl_wrapper.send_notif(agent_name, notif_msg=notif_id)
             except Exception as e:
@@ -496,11 +507,6 @@ class NixlPullConnectorWorker(NixlBaseConnectorWorker):
                     remote_agent_name=agent_name,
                 )
                 self.xfer_stats.record_failed_notification()
-            # Report even on notification failure: the KV is already local, and
-            # an unreported parked request would hold its blocks forever.
-            # Notify-only recvs must stay unreported (scheduler asserts).
-            if awaiting_kvs:
-                self._recving_transfers.setdefault(request_id, [])
             return True
 
         # NOTE (nicolo) With homogeneous TP, each TP worker loads KV from
@@ -523,7 +529,7 @@ class NixlPullConnectorWorker(NixlBaseConnectorWorker):
                     remote_dram_descs=remote_dram_descs,
                     local_block_descs_ids=local_block_descs_ids,
                     remote_block_descs_ids=remote_block_descs_ids,
-                    notif_agent=self._remote_agents[dst_engine_id][(0, remote_rank)],
+                    notif_agent=agent_name if stage.notify_ranks is None else None,
                     notif_id=notif_id,
                 )
                 return True
@@ -533,7 +539,7 @@ class NixlPullConnectorWorker(NixlBaseConnectorWorker):
                 local_block_descs_ids,
                 remote_xfer_side_handle,
                 remote_block_descs_ids,
-                notif_msg=notif_id,
+                notif_msg=notif_id if stage.notify_ranks is None else b"",
             )
 
             # Begin async xfer.
@@ -565,7 +571,7 @@ class NixlPullConnectorWorker(NixlBaseConnectorWorker):
         remote_xfer_side_handle: int,
         local_block_descs_ids: np.ndarray,
         remote_block_descs_ids: np.ndarray,
-        notif_agent: str,
+        notif_agent: str | None,
         notif_id: bytes,
         remote_dram_descs: _MixedMemDescs | None = None,
     ) -> None:
@@ -623,9 +629,10 @@ class NixlPullConnectorWorker(NixlBaseConnectorWorker):
                     self._recving_transfers[request_id].append(handle)
             raise
 
-        self._pending_recv_notifs.setdefault(request_id, []).append(
-            (notif_agent, notif_id)
-        )
+        if notif_agent is not None:
+            self._pending_recv_notifs.setdefault(request_id, []).append(
+                (notif_agent, notif_id)
+            )
         for i, handle in enumerate(handles):
             try:
                 self.nixl_wrapper.transfer(handle)
