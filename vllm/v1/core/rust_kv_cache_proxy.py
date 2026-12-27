@@ -147,10 +147,7 @@ class _ReqToBlocksProxy:
         return _BlockIdSequence(block_ids, self._manager.block_pool.blocks)
 
     def __getitem__(self, request_id: str) -> Sequence[KVCacheBlock]:
-        block_ids = self._manager._core.get_group_block_ids(request_id, self._group_id)
-        if block_ids is None:
-            return ()
-        return _BlockIdSequence(block_ids, self._manager.block_pool.blocks)
+        return self.get(request_id, ())
 
     def __contains__(self, request_id: object) -> bool:
         return isinstance(request_id, str) and self._manager._core.has_request(
@@ -161,16 +158,16 @@ class _ReqToBlocksProxy:
         return self._manager._core.num_requests()
 
     def __iter__(self) -> Iterator[str]:
-        return iter(self._manager._core.request_ids())
+        return iter(self.keys())
 
     def keys(self) -> list[str]:
         return self._manager._core.request_ids()
 
     def values(self) -> list[Sequence[KVCacheBlock]]:
-        return [self[rid] for rid in self._manager._core.request_ids()]
+        return [self[rid] for rid in self]
 
     def items(self) -> list[tuple[str, Sequence[KVCacheBlock]]]:
-        return [(rid, self[rid]) for rid in self._manager._core.request_ids()]
+        return [(rid, self[rid]) for rid in self]
 
 
 class _NumCachedBlockProxy:
@@ -185,17 +182,13 @@ class _NumCachedBlockProxy:
         return default if count is None else count
 
     def __getitem__(self, request_id: str) -> int:
-        count = self._manager._core.get_num_cached_blocks(request_id, self._group_id)
+        count = self.get(request_id)
         if count is None:
             raise KeyError(request_id)
         return count
 
     def __contains__(self, request_id: object) -> bool:
-        return (
-            isinstance(request_id, str)
-            and self._manager._core.get_num_cached_blocks(request_id, self._group_id)
-            is not None
-        )
+        return isinstance(request_id, str) and self.get(request_id) is not None
 
     def __len__(self) -> int:
         return self._manager._core.num_cached_entries(self._group_id)
@@ -207,7 +200,7 @@ class _FreeBlockQueueProxy:
 
     @property
     def num_free_blocks(self) -> int:
-        return self._manager._core.num_free_blocks
+        return self._manager.get_num_free_blocks()
 
     def get_all_free_blocks(self) -> list[KVCacheBlock]:
         blocks = self._manager.block_pool.blocks
@@ -263,7 +256,6 @@ class _GroupDescriptor:
         effective_block_size: int,
         group_dcp_world_size: int,
         cache_hit_alignment_tokens: int,
-        prefix_caching: bool = False,
     ) -> None:
         self._manager = manager
         self.manager_config = group.manager_config
@@ -278,7 +270,10 @@ class _GroupDescriptor:
         self.req_to_blocks = _ReqToBlocksProxy(manager, group_id)
         self.num_cached_block = _NumCachedBlockProxy(manager, group_id)
         if group.manager_cls is MambaManager:
-            self.prefix_caching = prefix_caching
+            params = self.manager_config.params
+            self.prefix_caching = (
+                isinstance(params, MambaManager.Params) and params.enable_prefix_caching
+            )
 
     def get_num_skipped_tokens(self, num_computed_tokens: int) -> int:
         return self._manager._core.get_num_skipped_tokens(
@@ -337,7 +332,7 @@ class _LazyBlockList(Sequence[KVCacheBlock]):
     def __init__(self, core: _NativeKVCacheManagerCore, num_blocks: int) -> None:
         self._core = core
         self._num_blocks = num_blocks
-        self._cache: dict[int, KVCacheBlock] = {0: _NativeKVCacheBlock(core, 0)}
+        self._cache: dict[int, KVCacheBlock] = {}
 
     def __len__(self) -> int:
         return self._num_blocks
@@ -389,10 +384,6 @@ class _CoordinatorFacade:
                 effective_block_size=eff_bs,
                 group_dcp_world_size=group_dcp,
                 cache_hit_alignment_tokens=cache_hit_alignment_tokens,
-                prefix_caching=(
-                    isinstance(group.manager_config.params, MambaManager.Params)
-                    and group.manager_config.params.enable_prefix_caching
-                ),
             )
             for idx, (group, eff_bs, group_dcp) in enumerate(
                 zip(
@@ -499,13 +490,13 @@ class _BlockPoolFacade:
         return [self.blocks[bid] for bid in block_ids]
 
     def get_num_free_blocks(self) -> int:
-        return self._manager._core.num_free_blocks
+        return self._manager.get_num_free_blocks()
 
     def get_num_uncached_free_blocks(self, limit: int) -> int:
         return self._manager._core.num_uncached_free_blocks(limit)
 
     def get_usage(self) -> float:
-        return self._manager._core.usage
+        return self._manager.usage
 
     def get_cached_block(
         self, block_hash: BlockHash, kv_cache_group_ids: list[int]
@@ -516,7 +507,7 @@ class _BlockPoolFacade:
         return [self.blocks[bid] for bid in block_ids]
 
     def is_block_unmaterialized(self, block: KVCacheBlock) -> bool:
-        return self._manager._core.is_block_unmaterialized(block.block_id)
+        return self._manager.is_block_unmaterialized(block.block_id)
 
     def touch(self, blocks: Sequence[KVCacheBlock]) -> None:
         block_ids = [block.block_id for block in blocks if not block.is_null]
@@ -525,9 +516,7 @@ class _BlockPoolFacade:
             self._manager._flush_post_hooks()
 
     def free_blocks(self, ordered_blocks: Iterable[KVCacheBlock]) -> None:
-        block_ids = [block.block_id for block in ordered_blocks if not block.is_null]
-        if block_ids:
-            self._manager._core.free_block_ids(block_ids)
+        self._manager.free_blocks(ordered_blocks)
 
     def unpin_blocks(
         self,

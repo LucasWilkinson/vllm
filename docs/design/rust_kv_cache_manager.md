@@ -28,9 +28,9 @@ The design is guided by four architectural goals:
 1. **Drop-in behavioral parity**: preserve the semantics of allocation,
    eviction policy, prefix lookup, refcounts, CoW copies, Mamba
    state lifecycle, KV events, and metrics.
-2. **Strict `KVCacheManager` boundary**: callers only invoke top-level
-   `KVCacheManager` methods; `kv_cache_manager.py` stays unmodified and
-   `scheduler.py` only selects the manager factory.
+2. **Strict `KVCacheManager` boundary**. The scheduler calls
+   `create_kv_cache_manager()` in `kv_cache_manager.py` and uses the same
+   manager methods for both backends.
 3. **Pure-Rust core**: all policy and metadata logic lives in a Python-free
    crate so a future Rust scheduler or engine core can embed it directly.
 4. **Fail-closed rollout**: unsupported layouts fall back cleanly in `auto`
@@ -58,7 +58,7 @@ flowchart TB
 
     subgraph Core["Pure-Rust Core — vllm-kv-cache (no PyO3)"]
         Coord["KVCacheCoordinator & Allocation<br/>Admission · Multi-group reconciliation · Ordered free"]
-        Mgrs["Per-Policy SingleTypeManagers<br/>Full · SWA · DFlash · SparseSWA · RSWA<br/>ChunkedLocal · CircularBuffer · CrossAttn · Mamba"]
+        Mgrs["Per-Policy SingleTypeManagers<br/>Full (including R-SWA) · SWA · DFlash · SparseSWA<br/>ChunkedLocal · CircularBuffer · CrossAttn · Mamba"]
         Pool["BlockPool & BlockTables<br/>Arena pool · Intrusive LRU queue · Prefix hash index"]
     end
 
@@ -132,8 +132,7 @@ The Rust implementation uses two main components:
 - A unified `BlockPool` (contiguous arena + intrusive LRU free queue +
   per-group prefix hash index, with atomic batch mutations on error).
 - A `KVCacheCoordinator` coordinating multi-group prefix reconciliation and
-  two-phase block adoption over independent `SingleTypeManager` policy modules
-  (with capability sub-traits for prefix caching and skip eviction).
+  two-phase block adoption over independent `SingleTypeManager` policy modules.
 
 Block IDs are local to a pool. Two backends may assign different IDs to
 the same logical block. Each must preserve block positions and sharing
@@ -144,7 +143,8 @@ under memory pressure.
 
 ### 4. Fail-Closed Backend Selection
 
-`Scheduler` selects the backend from `VLLM_USE_RUST_KV_CACHE_MANAGER`:
+`create_kv_cache_manager()` reads `VLLM_USE_RUST_KV_CACHE_MANAGER` to select
+the backend.
 
 | Mode | Behavior |
 | --- | --- |

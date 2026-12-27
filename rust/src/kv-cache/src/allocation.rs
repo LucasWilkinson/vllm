@@ -6,9 +6,9 @@
 //! coordinator steps (skip eviction, adoption, allocation, caching).
 
 use crate::block_table::{BlockHashSource, BlockTable};
-use crate::coordinator::{CoordAllocCheck, KVCacheCoordinator};
+use crate::coordinator::KVCacheCoordinator;
 use crate::error::{Result, bail_invalid_argument};
-use crate::managers::StepOutputs;
+use crate::managers::{AllocCheckContext, StepOutputs};
 
 /// Request state read by [`KVCacheCoordinator::allocate_slots`].
 ///
@@ -123,23 +123,33 @@ impl KVCacheCoordinator {
         };
         let boundaries = &boundaries_buf[..boundaries_len];
 
+        let step = AllocCheckContext {
+            req_id: req_id_opt,
+            num_tokens,
+            num_tokens_main_model,
+            num_encoder_tokens,
+            total_computed_tokens: unclamped_total,
+            num_local_computed_tokens,
+            prefill_end,
+            num_prompt_tokens,
+            apply_admission_cap: false,
+            reachable_boundaries: boundaries,
+        };
         if full_sequence_must_fit {
             let full_num_tokens = request.num_tokens()?.min(self.max_model_len);
-            let full_required = self.get_num_blocks_to_allocate(&CoordAllocCheck {
-                req_id: req_id_opt,
+            let admission = AllocCheckContext {
                 num_tokens: full_num_tokens
                     .saturating_add(num_decode_step_tokens)
                     .min(self.max_model_len),
                 num_tokens_main_model: full_num_tokens,
-                num_encoder_tokens,
                 total_computed_tokens: clamped_total,
-                num_local_computed_tokens,
-                computed_groups: new_computed_blocks.unwrap_or(&self.empty_groups),
-                prefill_end,
-                num_prompt_tokens,
                 apply_admission_cap: true,
-                reachable_boundaries: boundaries,
-            })?;
+                ..step
+            };
+            let full_required = self.get_num_blocks_to_allocate(
+                &admission,
+                new_computed_blocks.unwrap_or(&self.empty_groups),
+            )?;
             if full_required.saturating_add(watermark_blocks).saturating_add(reserved_blocks)
                 > self.pool.num_free_blocks()
             {
@@ -157,19 +167,8 @@ impl KVCacheCoordinator {
             0
         };
 
-        let needed = self.get_num_blocks_to_allocate(&CoordAllocCheck {
-            req_id: req_id_opt,
-            num_tokens,
-            num_tokens_main_model,
-            num_encoder_tokens,
-            total_computed_tokens: unclamped_total,
-            num_local_computed_tokens,
-            computed_groups: new_computed_blocks.unwrap_or(&self.empty_groups),
-            prefill_end,
-            num_prompt_tokens,
-            apply_admission_cap: false,
-            reachable_boundaries: boundaries,
-        })?;
+        let needed = self
+            .get_num_blocks_to_allocate(&step, new_computed_blocks.unwrap_or(&self.empty_groups))?;
         if needed.saturating_add(watermark_blocks).saturating_add(reserved_blocks)
             > self.pool.num_free_blocks()
         {
@@ -367,6 +366,13 @@ mod tests {
             block_size: BLOCK_SIZE,
             max_admission_blocks: 0,
         };
+        coordinator_with_groups(num_blocks, vec![full])
+    }
+
+    fn coordinator_with_groups(
+        num_blocks: usize,
+        manager_configs: Vec<ManagerConfig>,
+    ) -> KVCacheCoordinator {
         KVCacheCoordinator::new(
             num_blocks,
             128,
@@ -379,7 +385,7 @@ mod tests {
             false,
             false,
             None,
-            vec![full],
+            manager_configs,
             None,
         )
         .unwrap()
@@ -399,6 +405,42 @@ mod tests {
         AllocSlots {
             num_new_tokens,
             ..AllocSlots::default()
+        }
+    }
+
+    #[test]
+    fn evict_only_complete_skipped_blocks_per_group() {
+        let mut coordinator = coordinator_with_groups(
+            16,
+            vec![
+                ManagerConfig::FullAttention {
+                    block_size: BLOCK_SIZE,
+                    max_admission_blocks: 0,
+                },
+                ManagerConfig::SlidingWindow {
+                    block_size: BLOCK_SIZE,
+                    window_size: 32,
+                    extra_retained_tokens: 0,
+                    prefix_cacheable: true,
+                    same_step_hits: true,
+                    max_admission_blocks: 0,
+                },
+                ManagerConfig::ChunkedLocal {
+                    block_size: BLOCK_SIZE,
+                    chunk_size: 32,
+                    max_admission_blocks: 0,
+                },
+            ],
+        );
+        allocate(&mut coordinator, &Request::new(64), new_tokens(64));
+        let mut expected = coordinator.get_block_ids("r0", None);
+        let free = coordinator.pool.num_free_blocks();
+        expected[1][0] = 0;
+        expected[2][..2].fill(0);
+        for _ in 0..2 {
+            coordinator.remove_skipped_blocks("r0", 48, None).unwrap();
+            assert_eq!(coordinator.get_block_ids("r0", None), expected);
+            assert_eq!(coordinator.pool.num_free_blocks(), free + 3);
         }
     }
 

@@ -6,9 +6,8 @@ from __future__ import annotations
 
 from array import array
 from collections.abc import Callable, Collection, Iterable, Iterator, Sequence
-from typing import TYPE_CHECKING, Any, Literal, Protocol, cast, overload
+from typing import TYPE_CHECKING, Any, Literal, Protocol, overload
 
-from vllm import envs
 from vllm.distributed.kv_events import (
     AllBlocksCleared,
     BlockRemoved,
@@ -1598,17 +1597,3 @@ def create_rust_kv_cache_manager(
         )
         return KVCacheManager(**kwargs)
     return RustKVCacheManager(**kwargs)
-
-
-def create_kv_cache_manager(**kwargs: Any) -> KVCacheManager:
-    """Select the Python or Rust KV cache manager from
-    `VLLM_USE_RUST_KV_CACHE_MANAGER`."""
-    mode = envs.VLLM_USE_RUST_KV_CACHE_MANAGER
-    manager: KVCacheManagerProtocol
-    if mode is False:
-        manager = KVCacheManager(**kwargs)
-    elif mode is True:
-        manager = RustKVCacheManager(**kwargs)
-    else:
-        manager = create_rust_kv_cache_manager(**kwargs)
-    return cast(KVCacheManager, manager)

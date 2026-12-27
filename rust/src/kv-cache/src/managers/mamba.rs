@@ -13,11 +13,10 @@ use crate::block_pool::{BlockPool, CacheKey};
 use crate::block_table::{BlockHashSource, BlockTable, ReqId, reusable_prefix_length};
 use crate::error::{Result, bail_invalid_config, bail_invariant};
 use crate::managers::{
-    AllocCheckContext, CacheContext, CoordConfig, FreeContext, LookupKey, PrefixCacheManager,
-    SingleTypeManager, SkipEvictionManager, StepOutputs, adopt_local_blocks,
-    allocate_external_blocks_in_table, apply_consumer_cow, cache_full_blocks_in_table,
-    estimate_table_cached_tokens, remove_blocks_in_range_early_stop, standard_blocks_to_allocate,
-    truncate_computed_table,
+    AllocCheckContext, CacheContext, CoordConfig, FreeContext, LookupKey, SingleTypeManager,
+    StepOutputs, adopt_local_blocks, allocate_external_blocks_in_table, apply_consumer_cow,
+    cache_full_blocks_in_table, estimate_table_cached_tokens, remove_blocks_in_range,
+    standard_blocks_to_allocate, truncate_computed_table,
 };
 
 pub type PendingCheckpointGroup = (usize, Vec<(String, usize, u32)>);
@@ -332,6 +331,7 @@ impl SingleTypeManager for MambaManager {
         pool: &BlockPool,
         coord: &CoordConfig,
         p: &AllocCheckContext<'_>,
+        computed_blocks: &BlockTable,
     ) -> Result<usize> {
         let req_opt = p.req_id.and_then(|id| self.requests.get(&id));
         let held = req_opt.map_or(&[][..], |r| r.table.as_slice());
@@ -352,6 +352,7 @@ impl SingleTypeManager for MambaManager {
                 num_skipped,
                 false,
                 p,
+                computed_blocks,
             );
         }
 
@@ -363,16 +364,16 @@ impl SingleTypeManager for MambaManager {
             1 + self.num_speculative_blocks
         };
         let mut skip_in_group = 0usize;
-        let mut num_hit_blocks = p.computed_blocks.total_len() + table_len;
+        let mut num_hit_blocks = computed_blocks.total_len() + table_len;
         let mut num_external_blocks = 0usize;
         if p.total_computed_tokens > p.num_local_computed_tokens && table_len == 0 {
             skip_in_group = Self::skipped_tokens(p.total_computed_tokens) / self.block_size;
-            let num_local_blocks = skip_in_group.max(p.computed_blocks.total_len());
+            let num_local_blocks = skip_in_group.max(computed_blocks.total_len());
             num_hit_blocks =
                 num_local_blocks.max(p.total_computed_tokens.div_ceil(self.block_size));
             num_external_blocks = num_hit_blocks - num_local_blocks;
         }
-        let remaining_computed_len = p.computed_blocks.total_len().saturating_sub(skip_in_group);
+        let remaining_computed_len = computed_blocks.total_len().saturating_sub(skip_in_group);
         let num_table_new = req.saturating_sub(num_hit_blocks).min(cap);
         let has_partial = (remaining_computed_len > 0
             && !p.num_local_computed_tokens.is_multiple_of(self.block_size))
@@ -388,7 +389,7 @@ impl SingleTypeManager for MambaManager {
             + usize::from(has_partial)
             + usize::from(ckpt_pos > 0)
             + num_external_blocks
-            + pool.count_evictable(p.computed_blocks.live_from(skip_in_group))?)
+            + pool.count_evictable(computed_blocks.live_from(skip_in_group))?)
     }
 
     fn add_local_computed_blocks(
@@ -730,30 +731,77 @@ impl SingleTypeManager for MambaManager {
         Ok(())
     }
 
-    fn as_prefix_cache(&self) -> Option<&dyn PrefixCacheManager> {
-        Some(self)
-    }
+    fn remove_skipped_blocks(
+        &mut self,
+        pool: &mut BlockPool,
+        coord: &CoordConfig,
+        req_id: ReqId,
+        processed_tokens: usize,
+        num_prompt_tokens: Option<usize>,
+    ) -> Result<()> {
+        if !self.enable_prefix_caching {
+            let skipped = Self::skipped_tokens(processed_tokens);
+            if skipped == 0 {
+                return Ok(());
+            }
+            if let Some(state) = self.requests.get_mut(&req_id) {
+                remove_blocks_in_range(pool, &mut state.table, 0, skipped / self.block_size)?;
+            }
+            return Ok(());
+        }
 
-    fn as_prefix_cache_mut(&mut self) -> Option<&mut dyn PrefixCacheManager> {
-        Some(self)
-    }
+        let keep_resume = self.keep_decode_resume_state(coord);
+        let sched_bs = coord.scheduler_block_size;
+        let block_size = self.block_size;
+        let Some(state) = self.requests.get_mut(&req_id) else {
+            return Ok(());
+        };
+        if keep_resume
+            && let Some(prompt_tokens) = num_prompt_tokens
+            && let Some(resume_idx) =
+                (processed_tokens / sched_bs * sched_bs / block_size).checked_sub(1)
+            && resume_idx >= prompt_tokens / block_size
+            && !state.mid_block_states.contains(&resume_idx)
+            && state.table.get(resume_idx).is_some_and(|bid| bid != 0)
+        {
+            state.decode_resume_block_idx = Some(resume_idx);
+        }
 
-    fn as_skip_eviction_mut(&mut self) -> Option<&mut dyn SkipEvictionManager> {
-        Some(self)
-    }
+        let skipped_tokens = Self::skipped_tokens(processed_tokens);
+        if skipped_tokens > 0 {
+            let skipped_blocks = skipped_tokens / block_size;
+            let resume_idx = state.decode_resume_block_idx;
+            let start = state.num_retired_blocks;
+            let end = skipped_blocks.min(state.table.total_len());
+            if start < end {
+                let mut released = Vec::new();
+                state.table.clear_range_rev(start, end, false, resume_idx, &mut released);
+                state.num_retired_blocks = match resume_idx {
+                    Some(idx) if start <= idx && idx < end => idx,
+                    _ => end,
+                };
+                if !released.is_empty() {
+                    pool.release(released.into_iter())?;
+                }
+            }
+        }
 
-    fn as_mamba(&self) -> Option<&MambaManager> {
-        Some(self)
+        let first_required_block = processed_tokens.div_ceil(block_size).saturating_sub(1);
+        if let Some(block_idx) = state.last_state_block_idx
+            && Some(block_idx) != state.decode_resume_block_idx
+            && block_idx < first_required_block
+            && block_idx < state.table.total_len()
+        {
+            let bid = state.table.set_zero(block_idx);
+            if bid != 0 {
+                pool.release_one(bid)?;
+            }
+        }
+        Ok(())
     }
 
     fn as_mamba_mut(&mut self) -> Option<&mut MambaManager> {
         Some(self)
-    }
-}
-
-impl PrefixCacheManager for MambaManager {
-    fn is_prefix_cache_enabled(&self) -> bool {
-        self.enable_prefix_caching
     }
 
     fn lookup_key(&self) -> Option<LookupKey> {
@@ -821,10 +869,6 @@ impl PrefixCacheManager for MambaManager {
             true,
             num_computed_tokens,
         )
-    }
-
-    fn has_cached_entry(&self, req_id: ReqId) -> bool {
-        self.requests.get(&req_id).is_some_and(|r| r.has_cached_entry)
     }
 
     fn needs_caching(
@@ -950,87 +994,7 @@ impl PrefixCacheManager for MambaManager {
     }
 }
 
-impl SkipEvictionManager for MambaManager {
-    fn remove_skipped_blocks(
-        &mut self,
-        pool: &mut BlockPool,
-        coord: &CoordConfig,
-        req_id: ReqId,
-        processed_tokens: usize,
-        num_prompt_tokens: Option<usize>,
-    ) -> Result<()> {
-        if !self.enable_prefix_caching {
-            let skipped = Self::skipped_tokens(processed_tokens);
-            if skipped == 0 {
-                return Ok(());
-            }
-            if let Some(state) = self.requests.get_mut(&req_id) {
-                remove_blocks_in_range_early_stop(
-                    pool,
-                    &mut state.table,
-                    0,
-                    skipped / self.block_size,
-                )?;
-            }
-            return Ok(());
-        }
-
-        let keep_resume = self.keep_decode_resume_state(coord);
-        let sched_bs = coord.scheduler_block_size;
-        let block_size = self.block_size;
-        let Some(state) = self.requests.get_mut(&req_id) else {
-            return Ok(());
-        };
-        if keep_resume
-            && let Some(prompt_tokens) = num_prompt_tokens
-            && let Some(resume_idx) =
-                (processed_tokens / sched_bs * sched_bs / block_size).checked_sub(1)
-            && resume_idx >= prompt_tokens / block_size
-            && !state.mid_block_states.contains(&resume_idx)
-            && state.table.get(resume_idx).is_some_and(|bid| bid != 0)
-        {
-            state.decode_resume_block_idx = Some(resume_idx);
-        }
-
-        let skipped_tokens = Self::skipped_tokens(processed_tokens);
-        if skipped_tokens > 0 {
-            let skipped_blocks = skipped_tokens / block_size;
-            let resume_idx = state.decode_resume_block_idx;
-            let start = state.num_retired_blocks;
-            let end = skipped_blocks.min(state.table.total_len());
-            if start < end {
-                let mut released = Vec::new();
-                state.table.clear_range_rev(start, end, false, resume_idx, &mut released);
-                state.num_retired_blocks = match resume_idx {
-                    Some(idx) if start <= idx && idx < end => idx,
-                    _ => end,
-                };
-                if !released.is_empty() {
-                    pool.release(released.into_iter())?;
-                }
-            }
-        }
-
-        let first_required_block = processed_tokens.div_ceil(block_size).saturating_sub(1);
-        if let Some(block_idx) = state.last_state_block_idx
-            && Some(block_idx) != state.decode_resume_block_idx
-            && block_idx < first_required_block
-            && block_idx < state.table.total_len()
-        {
-            let bid = state.table.set_zero(block_idx);
-            if bid != 0 {
-                pool.release_one(bid)?;
-            }
-        }
-        Ok(())
-    }
-}
-
 impl MambaManager {
-    pub(crate) fn is_prefix_cached(&self) -> bool {
-        self.enable_prefix_caching
-    }
-
     pub(crate) fn prepare_prefill_checkpoints(
         &mut self,
         pool: &mut BlockPool,
