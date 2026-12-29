@@ -635,7 +635,7 @@ pub(crate) trait SingleTypeManager: Send + Sync {
         0
     }
 
-    fn num_skipped_tokens(&self, _num_computed_tokens: usize) -> i64 {
+    fn num_skipped_tokens(&self, _num_computed_tokens: usize) -> usize {
         0
     }
 
@@ -652,10 +652,10 @@ pub(crate) trait SingleTypeManager: Send + Sync {
         _num_prompt_tokens: Option<usize>,
     ) -> Result<()> {
         let skipped = self.num_skipped_tokens(processed_tokens);
-        if skipped <= 0 {
+        if skipped == 0 {
             return Ok(());
         }
-        let end = skipped as usize / self.block_size();
+        let end = skipped / self.block_size();
         if let Some(table) = self.request_table_mut(req_id) {
             remove_blocks_in_range(pool, table, 0, end)?;
         }
@@ -802,6 +802,10 @@ pub(crate) trait SingleTypeManager: Send + Sync {
         )
     }
 
+    fn has_cached_entry(&self, _req_id: ReqId) -> bool {
+        false
+    }
+
     fn needs_caching(
         &self,
         _pool: &BlockPool,
@@ -823,14 +827,6 @@ pub(crate) trait SingleTypeManager: Send + Sync {
         _ctx: &CacheContext<'_>,
     ) -> Result<()> {
         Ok(())
-    }
-
-    fn get_num_cached_blocks(&self, _req_id: ReqId) -> Option<usize> {
-        None
-    }
-
-    fn num_cached_entries(&self) -> usize {
-        0
     }
 
     fn estimate_cached_tokens(&self, _pool: &BlockPool, _req_id: ReqId) -> Option<usize> {

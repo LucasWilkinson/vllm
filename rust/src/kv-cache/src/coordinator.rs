@@ -44,7 +44,6 @@ pub struct KVCacheCoordinator {
     pub(crate) empty_groups: Vec<BlockTable>,
     lookup_groups: Vec<LookupGroup>,
     prefix_probe_group_ids: Vec<usize>,
-    block_table_version: u64,
 }
 
 impl KVCacheCoordinator {
@@ -73,17 +72,20 @@ impl KVCacheCoordinator {
         }
 
         let group_count = manager_configs.len();
-        let has_remove_skipped = manager_configs.iter().any(|cfg| {
-            !matches!(
-                cfg,
-                ManagerConfig::FullAttention { .. }
-                    | ManagerConfig::CrossAttention { .. }
-                    | ManagerConfig::CircularBuffer { .. }
-            )
-        });
         let has_sparse_swa = manager_configs
             .iter()
             .any(|c| matches!(c, ManagerConfig::SparseSlidingWindow { .. }));
+        let has_remove_skipped = manager_configs.iter().any(|c| match c {
+            ManagerConfig::FullAttention { .. }
+            | ManagerConfig::CircularBuffer { .. }
+            | ManagerConfig::CrossAttention { .. } => false,
+            ManagerConfig::Rswa { .. }
+            | ManagerConfig::SlidingWindow { .. }
+            | ManagerConfig::DFlashSlidingWindow { .. }
+            | ManagerConfig::SparseSlidingWindow { .. }
+            | ManagerConfig::ChunkedLocal { .. }
+            | ManagerConfig::Mamba { .. } => true,
+        });
         if has_sparse_swa && enable_caching && retention_interval != Some(0) {
             bail_invalid_config!(
                 "SparseSlidingWindowManager requires retention_interval == 0 when caching is enabled"
@@ -217,16 +219,7 @@ impl KVCacheCoordinator {
             empty_groups,
             lookup_groups,
             prefix_probe_group_ids,
-            block_table_version: 0,
         })
-    }
-
-    pub fn block_table_version(&self) -> u64 {
-        self.block_table_version
-    }
-
-    fn bump_block_table_version(&mut self) {
-        self.block_table_version = self.block_table_version.wrapping_add(1);
     }
 
     pub fn req_ids(&self) -> &ReqIdInterner {
@@ -540,7 +533,6 @@ impl KVCacheCoordinator {
                 num_prompt_tokens,
             )?;
         }
-        self.bump_block_table_version();
         Ok(())
     }
 
@@ -578,7 +570,7 @@ impl KVCacheCoordinator {
             self.validate_group_count(groups.len())?;
         }
         if let Some(req_id) = req_id
-            && self.managers.iter().any(|m| m.get_num_cached_blocks(req_id).is_some())
+            && self.managers.iter().any(|m| m.has_cached_entry(req_id))
         {
             if computed_groups.is_some_and(|groups| groups.iter().any(|g| !g.is_empty())) {
                 bail_invariant!("a running request cannot add prefix-cache hits");
@@ -617,7 +609,6 @@ impl KVCacheCoordinator {
                 )?;
             }
         }
-        self.bump_block_table_version();
         Ok(req_id)
     }
 
@@ -652,7 +643,6 @@ impl KVCacheCoordinator {
                 })[group_id] = tbl;
             }
         }
-        self.bump_block_table_version();
         Ok((req_id, new_groups))
     }
 
@@ -845,8 +835,7 @@ impl KVCacheCoordinator {
                 continue;
             }
             let group_bs = self.managers[group].block_size();
-            for i in table.first_live..table.blocks.len() {
-                let bid = table.blocks[i];
+            for (i, &bid) in table.blocks.iter().enumerate().skip(table.first_live) {
                 if bid != 0 {
                     inserts.push(((i + 1) * group_bs, bid));
                 }
@@ -952,61 +941,16 @@ impl KVCacheCoordinator {
         }
         // Only unmap and recycle ReqId after all managers have succeeded.
         self.req_ids.remove(request_id);
-        self.bump_block_table_version();
         Ok(self.order_blocks_for_free(&tables))
     }
 
-    pub fn request_block_slices(
-        &self,
-        request_id: &str,
-        expected_generation: Option<u64>,
-    ) -> Option<Vec<&[u32]>> {
-        let req_id = self.req_ids.get_checked(request_id, expected_generation)?;
-        Some(self.managers.iter().map(|mgr| mgr.request_block_slice(req_id)).collect())
-    }
-
-    pub fn get_block_ids(
-        &self,
-        request_id: &str,
-        expected_generation: Option<u64>,
-    ) -> Vec<Vec<u32>> {
-        let Some(req_id) = self.req_ids.get_checked(request_id, expected_generation) else {
+    pub fn get_block_ids(&self, request_id: &str) -> Vec<Vec<u32>> {
+        let Some(req_id) = self.req_ids.get(request_id) else {
             return (0..self.managers.len()).map(|_| Vec::new()).collect();
         };
         self.managers
             .iter()
             .map(|mgr| mgr.request_block_slice(req_id).to_vec())
-            .collect()
-    }
-
-    pub fn request_unhashed_block_ids(
-        &self,
-        request_id: &str,
-        include_nulls: bool,
-        expected_generation: Option<u64>,
-    ) -> Vec<Vec<u32>> {
-        let Some(req_id) = self.req_ids.get_checked(request_id, expected_generation) else {
-            return (0..self.managers.len()).map(|_| Vec::new()).collect();
-        };
-        self.managers
-            .iter()
-            .map(|mgr| {
-                self.pool.filter_unhashed_blocks(mgr.request_block_slice(req_id), include_nulls)
-            })
-            .collect()
-    }
-
-    pub fn request_hashed_block_counts(
-        &self,
-        request_id: &str,
-        expected_generation: Option<u64>,
-    ) -> Vec<usize> {
-        let Some(req_id) = self.req_ids.get_checked(request_id, expected_generation) else {
-            return vec![0; self.managers.len()];
-        };
-        self.managers
-            .iter()
-            .map(|mgr| self.pool.count_hashed_blocks(mgr.request_block_slice(req_id)))
             .collect()
     }
 
@@ -1065,25 +1009,6 @@ impl KVCacheCoordinator {
             }
         }
         first_token.map(|token| self.get_block_ids_from_token(request_id, token))
-    }
-
-    pub fn get_group_block_ids(
-        &self,
-        request_id: &str,
-        group_id: usize,
-        expected_generation: Option<u64>,
-    ) -> Option<Vec<u32>> {
-        let req_id = self.req_ids.get_checked(request_id, expected_generation)?;
-        self.managers.get(group_id).map(|mgr| mgr.request_block_slice(req_id).to_vec())
-    }
-
-    pub fn get_num_cached_blocks(&self, request_id: &str, group_id: usize) -> Option<usize> {
-        let req_id = self.req_ids.get(request_id)?;
-        self.managers.get(group_id)?.get_num_cached_blocks(req_id)
-    }
-
-    pub fn num_cached_entries(&self, group_id: usize) -> usize {
-        self.managers.get(group_id).map_or(0, |m| m.num_cached_entries())
     }
 
     pub fn estimate_cached_tokens(&self, request_id: &str) -> usize {
@@ -1170,18 +1095,11 @@ impl KVCacheCoordinator {
             .collect()
     }
 
-    pub fn get_num_skipped_tokens(
-        &self,
-        group_id: usize,
-        num_computed_tokens: usize,
-    ) -> Result<i64> {
-        let Some(mgr) = self.managers.get(group_id) else {
-            bail_invalid_argument!(
-                "group_id {group_id} out of range for {} groups",
-                self.managers.len()
-            );
-        };
-        Ok(mgr.num_skipped_tokens(num_computed_tokens))
+    pub fn get_num_skipped_blocks(&self, num_computed_tokens: usize) -> Vec<usize> {
+        self.managers
+            .iter()
+            .map(|mgr| mgr.num_skipped_tokens(num_computed_tokens) / mgr.block_size())
+            .collect()
     }
 
     pub fn finalize_partial_tail_offloads(

@@ -303,6 +303,10 @@ impl SingleTypeManager for FullAttentionManager {
         Ok((tables, hit_length))
     }
 
+    fn has_cached_entry(&self, req_id: ReqId) -> bool {
+        self.requests.get(&req_id).is_some_and(|r| r.has_cached_entry)
+    }
+
     fn needs_caching(
         &self,
         pool: &BlockPool,
@@ -387,17 +391,6 @@ impl SingleTypeManager for FullAttentionManager {
             }
         }
         Ok(())
-    }
-
-    fn get_num_cached_blocks(&self, req_id: ReqId) -> Option<usize> {
-        self.requests
-            .get(&req_id)
-            .filter(|r| r.has_cached_entry)
-            .map(|r| r.cached_blocks)
-    }
-
-    fn num_cached_entries(&self) -> usize {
-        self.requests.values().filter(|r| r.has_cached_entry).count()
     }
 
     fn estimate_cached_tokens(&self, pool: &BlockPool, req_id: ReqId) -> Option<usize> {
