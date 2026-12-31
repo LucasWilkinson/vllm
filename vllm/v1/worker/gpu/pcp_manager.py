@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
 from dataclasses import dataclass, replace
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 import numpy as np
 import torch
@@ -11,6 +11,7 @@ from vllm.distributed.parallel_state import get_dcp_group, get_pcp_group
 from vllm.logger import init_logger
 from vllm.platforms import current_platform
 from vllm.utils.torch_utils import async_tensor_h2d
+from vllm.v1.attention.backend import CommonAttentionMetadata
 from vllm.v1.attention.backends.utils import PAD_SLOT_ID, get_dcp_local_seq_lens
 from vllm.v1.attention.ops.pcp import (
     PCPTokenLayout,
@@ -41,30 +42,29 @@ class PCPGlobalBatch:
     block_tables: tuple[torch.Tensor, ...]
     slot_mappings: torch.Tensor
 
-    def common_attn_kwargs(self, kv_cache_group_id: int) -> dict[str, Any]:
-        """The `CommonAttentionMetadata` fields that PCP partitioning changes."""
+    def with_whole_requests(
+        self, common_attn_metadata: CommonAttentionMetadata
+    ) -> CommonAttentionMetadata:
+        """Replace this rank's rows with the requests they were split from."""
         batch = self.batch
         num_reqs = batch.num_reqs
         seq_lens_cpu_upper_bound = batch.seq_lens_cpu_upper_bound[:num_reqs]
-        return {
-            "query_start_loc": batch.query_start_loc[: num_reqs + 1],
-            "query_start_loc_cpu": torch.from_numpy(
+        return common_attn_metadata.replace(
+            query_start_loc=batch.query_start_loc[: num_reqs + 1],
+            query_start_loc_cpu=torch.from_numpy(
                 batch.query_start_loc_np[: num_reqs + 1]
             ),
-            "seq_lens": batch.seq_lens[:num_reqs],
-            "seq_lens_cpu_upper_bound": seq_lens_cpu_upper_bound,
-            "max_seq_len": int(seq_lens_cpu_upper_bound.max()),
-            "num_reqs": num_reqs,
-            "num_actual_tokens": batch.num_tokens,
-            "max_query_len": int(batch.num_scheduled_tokens.max()),
-            "block_table_tensor": self.block_tables[kv_cache_group_id],
-            "slot_mapping": self.slot_mappings[kv_cache_group_id],
-            "positions": batch.positions,
-            "req_idx": batch.idx_mapping_np,
-            "pcp_partitioned": False,
-            "pcp": self.layout,
-            "_token_to_req_indices_cache": None,
-        }
+            seq_lens=batch.seq_lens[:num_reqs],
+            seq_lens_cpu_upper_bound=seq_lens_cpu_upper_bound,
+            max_seq_len=int(seq_lens_cpu_upper_bound.max()),
+            num_reqs=num_reqs,
+            num_actual_tokens=batch.num_tokens,
+            max_query_len=int(batch.num_scheduled_tokens.max()),
+            positions=batch.positions,
+            req_idx=batch.idx_mapping_np,
+            pcp_partitioned=False,
+            _token_to_req_indices_cache=None,
+        )
 
 
 @dataclass(frozen=True, slots=True)

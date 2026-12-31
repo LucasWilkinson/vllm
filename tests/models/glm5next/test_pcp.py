@@ -3,6 +3,7 @@
 """GLM-5.3-Flash recurrent state and Kpool cache under PCP."""
 
 from dataclasses import replace
+from types import SimpleNamespace
 
 import pytest
 import torch
@@ -41,7 +42,6 @@ from vllm.v1.attention.backends.mla.indexer import (
 )
 from vllm.v1.attention.ops.pcp import pcp_causal_gather, pcp_causal_scatter
 from vllm.v1.core.sched.output import SchedulerOutput
-from vllm.v1.core.single_type_kv_cache_manager import CircularBufferManager
 from vllm.v1.kv_cache_interface import (
     AttentionSpec,
     KVCacheConfig,
@@ -219,15 +219,17 @@ def _init_builders(state, groups):
     kv = KVCacheConfig(12, [], [])
     for backends in groups:
         names = [name for group in backends for name in group.layer_names]
-        is_tail = backends[0].backend is KpoolTailBackend
-        cache_group = new_kv_cache_group(
-            names,
-            backends[0].kv_cache_spec,
-            CircularBufferManager.config() if is_tail else None,
-        )
+        cache_group = new_kv_cache_group(names, backends[0].kv_cache_spec)
         kv.kv_cache_groups.append(cache_group)
         for group in backends:
             is_indexer = group.backend is Glm5NextIndexerBackend
+            layer = SimpleNamespace(
+                parallel_group=(
+                    ParallelGroup.INDEXER if is_indexer else ParallelGroup.MAMBA
+                )
+            )
+            layers = state.vllm_config.compilation_config.static_forward_context
+            layers.update(dict.fromkeys(group.layer_names, layer))
             group.create_metadata_builders(
                 state.vllm_config,
                 torch.device("cpu"),

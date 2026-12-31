@@ -4,6 +4,7 @@
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, replace
 from enum import Enum, StrEnum
+from functools import cached_property
 from typing import TYPE_CHECKING, Any, ClassVar, Generic, Protocol, TypeVar
 
 import numpy as np
@@ -625,6 +626,17 @@ class AttentionMetadataBuilder(ABC, Generic[M]):
         self.layer_names = layer_names
         self.vllm_config = vllm_config
         self.device = device
+
+    @cached_property
+    def needs_whole_requests(self) -> bool:
+        """Whether these layers are split over fewer PCP ranks than the batch."""
+        parallel_config = self.vllm_config.parallel_config
+        layers = self.vllm_config.compilation_config.static_forward_context
+        group = parallel_config.for_group(layers[self.layer_names[0]].parallel_group)
+        return (
+            group.prefill_context_parallel_size
+            < parallel_config.prefill_context_parallel_size
+        )
 
     @classmethod
     def get_cudagraph_support(

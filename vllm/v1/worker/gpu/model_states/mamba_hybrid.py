@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
@@ -20,7 +20,7 @@ from vllm.v1.attention.backends.short_conv_attn import (
     ShortConvAttentionMetadataBuilder,
 )
 from vllm.v1.core.sched.output import NewRequestData
-from vllm.v1.kv_cache_interface import KVCacheConfig, KVCacheGroup
+from vllm.v1.kv_cache_interface import KVCacheConfig
 from vllm.v1.worker.gpu.attn_utils import build_attn_metadata
 from vllm.v1.worker.gpu.block_table import BlockTables
 from vllm.v1.worker.gpu.input_batch import InputBatch
@@ -28,7 +28,6 @@ from vllm.v1.worker.gpu.mm.encoder_cache import EncoderCache
 from vllm.v1.worker.gpu.model_states.default import DefaultModelState
 from vllm.v1.worker.gpu.model_states.interface import ModelSpecificAttnMetadata
 from vllm.v1.worker.gpu.model_states.recoverssm import RecoverSSMState
-from vllm.v1.worker.gpu.pcp_manager import PCPGlobalBatch
 from vllm.v1.worker.mamba_utils import (
     MambaSpecDecodeGPUContext,
     get_mamba_groups,
@@ -45,20 +44,10 @@ class MambaHybridAttnMetadata(ModelSpecificAttnMetadata):
     num_accepted_tokens: torch.Tensor | None = None
     num_decode_draft_tokens_cpu: torch.Tensor | None = None
     mamba_prefill_checkpoints: Mapping[int, dict[int, tuple[int, int]]] | None = None
-    # Under PCP, the whole requests that the fields above describe.
-    global_view: PCPGlobalBatch | None = None
-    kv_cache_groups: Sequence[KVCacheGroup] = ()
 
     def get_extra_common_attn_kwargs(
         self, kv_cache_group_id: int, num_reqs: int
     ) -> dict[str, Any]:
-        view = self.global_view
-        if view is not None:
-            if self.kv_cache_groups[kv_cache_group_id].uses_slot_mapping:
-                return {"pcp": view.layout}
-            # PCP splits requests across ranks, but per-request state is
-            # updated in token order, so it needs them whole.
-            num_reqs = view.batch.num_reqs
         kwargs: dict[str, Any] = {"is_prefilling": self.is_prefilling[:num_reqs]}
         if (
             self.mamba_prefill_checkpoints is not None
@@ -66,8 +55,6 @@ class MambaHybridAttnMetadata(ModelSpecificAttnMetadata):
             is not None
         ):
             kwargs["mamba_prefill_checkpoints"] = ckpts
-        if view is not None:
-            kwargs.update(view.common_attn_kwargs(kv_cache_group_id))
         return kwargs
 
     def get_extra_attn_kwargs(
@@ -373,8 +360,6 @@ class MambaHybridModelState(DefaultModelState):
             num_accepted_tokens=num_accepted_tokens,
             num_decode_draft_tokens_cpu=num_decode_draft_tokens_cpu,
             mamba_prefill_checkpoints=requests.mamba_prefill_checkpoints,
-            global_view=global_view,
-            kv_cache_groups=kv_cache_config.kv_cache_groups,
         )
         attn_metadata = build_attn_metadata(
             attn_groups=attn_groups,
@@ -396,7 +381,7 @@ class MambaHybridModelState(DefaultModelState):
             model_specific_attn_metadata=mamba_attn_metadata,
             for_cudagraph_capture=for_capture,
             rswa_prefix_lens=input_batch.prompt_lens,
-            pcp_partitioned=input_batch.pcp is not None,
+            pcp=input_batch.pcp,
         )
         if self._use_replayssm_trackers:
             self._replayssm_query_start_loc = None
