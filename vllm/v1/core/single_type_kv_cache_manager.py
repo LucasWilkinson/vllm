@@ -2086,6 +2086,7 @@ class MambaManager(SingleTypeKVCacheManager):
 
     supports_fine_grained_hash_lookup: ClassVar[bool] = True
     zeroes_new_blocks: ClassVar[bool] = False
+    uses_slot_mapping: ClassVar[bool] = False
 
     @property
     def has_positionally_stable_blocks(self) -> bool:

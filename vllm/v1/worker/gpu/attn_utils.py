@@ -47,7 +47,6 @@ from vllm.v1.worker.utils import (
 )
 
 if TYPE_CHECKING:
-    from vllm.v1.attention.ops.pcp import PCPTokenLayout
     from vllm.v1.worker.gpu.block_table import BlockTables
     from vllm.v1.worker.gpu.cudagraph_utils import (
         BatchExecutionDescriptor,
@@ -520,7 +519,6 @@ def build_attn_metadata(
     fast_prefill: FastPrefillBatchMetadata | None = None,
     req_idx: np.ndarray | None = None,
     pcp_partitioned: bool = False,
-    pcp: "PCPTokenLayout | None" = None,
 ) -> dict[str, Any]:
     seq_lens = seq_lens[:num_reqs]
     if rswa_prefix_lens is not None and rswa_prefix_lens.shape[0] < num_reqs:
@@ -562,11 +560,6 @@ def build_attn_metadata(
             if model_specific_attn_metadata is not None
             else {}
         )
-        # Model-specific metadata (e.g. Mamba hybrid) may supply its own
-        # padding-aware is_prefilling, which takes precedence over the default.
-        group_is_prefilling = common_attn_metadata_extra_kwargs.pop(
-            "is_prefilling", is_prefilling
-        )
         if fast_prefill is not None:
             common_attn_metadata_extra_kwargs.update(
                 logits_indices_padded=fast_prefill.logits_indices_padded,
@@ -586,17 +579,19 @@ def build_attn_metadata(
             slot_mapping=slot_mapping,
             causal=group_causal,
             pcp_partitioned=pcp_partitioned,
-            pcp=pcp,
             dcp_local_seq_lens=dcp_local_seq_lens,
             dcp_local_seq_lens_cpu_upper_bound=dcp_local_seq_lens_cpu_upper_bound,
             positions=positions,
-            is_prefilling=group_is_prefilling,
+            is_prefilling=is_prefilling,
             mm_req_doc_ranges=mm_req_doc_ranges,
             rswa_prefix_lens=rswa_prefix_lens,
             req_idx=req_idx,
             _token_to_req_indices_cache=token_to_req_indices,
-            **common_attn_metadata_extra_kwargs,
         )
+        if common_attn_metadata_extra_kwargs:
+            common_attn_metadata = common_attn_metadata.replace(
+                **common_attn_metadata_extra_kwargs
+            )
 
         for attn_group in groups:
             attn_metadata_builder = attn_group.get_metadata_builder(ubatch_idx)
@@ -609,7 +604,9 @@ def build_attn_metadata(
                 reuse_key = (attn_group.kv_cache_spec, type(attn_metadata_builder))
             if reuse_key in cached_metadata:
                 metadata = attn_metadata_builder.update_block_table(
-                    cached_metadata[reuse_key], block_table, slot_mapping
+                    cached_metadata[reuse_key],
+                    common_attn_metadata.block_table_tensor,
+                    common_attn_metadata.slot_mapping,
                 )
             elif for_cudagraph_capture:
                 metadata = attn_group.build_metadata_for_cudagraph_capture(
@@ -619,7 +616,7 @@ def build_attn_metadata(
                 attn_metadata_extra_kwargs = (
                     model_specific_attn_metadata.get_extra_attn_kwargs(
                         attn_metadata_builder,
-                        num_reqs,
+                        common_attn_metadata.num_reqs,
                     )
                     if model_specific_attn_metadata is not None
                     else {}
@@ -631,5 +628,6 @@ def build_attn_metadata(
                 cached_metadata[reuse_key] = metadata
             for layer_name in attn_group.layer_names:
                 attn_metadata[layer_name] = metadata
-        token_to_req_indices = common_attn_metadata._token_to_req_indices_cache
+        if common_attn_metadata.query_start_loc is query_start_loc_gpu:
+            token_to_req_indices = common_attn_metadata._token_to_req_indices_cache
     return attn_metadata
